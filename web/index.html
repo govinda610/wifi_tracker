@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WiFi Doctor</title>
+    <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>WiFi Doctor</h1>
+            <div class="session-info">
+                <span class="session-name" id="sessionName">Loading...</span>
+                <button id="startBtn" class="btn btn-success">Start</button>
+                <button id="stopBtn" class="btn btn-danger">Stop</button>
+            </div>
+        </header>
+
+        <main>
+            <section class="status-cards" id="statusCards">
+                <!-- Status cards will be inserted here by JavaScript -->
+            </section>
+
+            <section class="chart-section">
+                <div class="chart-header">
+                    <h2>Ping Latency (ms)</h2>
+                    <div class="chart-controls">
+                        <select id="targetSelect" multiple>
+                            <!-- Target options will be inserted here -->
+                        </select>
+                    </div>
+                </div>
+                <div class="chart-container">
+                    <canvas id="pingChart"></canvas>
+                </div>
+            </section>
+
+            <section class="stats-section">
+                <h2>Session Statistics</h2>
+                <div class="stats-grid" id="statsGrid">
+                    <div class="stat-card">
+                        <h3>Min Latency</h3>
+                        <p class="stat-value" id="minLatency">--</p>
+                    </div>
+                    <div class="stat-card">
+                        <h3>Max Latency</h3>
+                        <p class="stat-value" id="maxLatency">--</p>
+                    </div>
+                    <div class="stat-card">
+                        <h3>Avg Latency</h3>
+                        <p class="stat-value" id="avgLatency">--</p>
+                    </div>
+                    <div class="stat-card">
+                        <h3>Packet Loss</h3>
+                        <p class="stat-value" id="packetLoss">--</p>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script src="/assets/dashboard.js"></script>
+</body>
+</html>
