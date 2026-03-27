@@ -212,6 +212,20 @@ def get_session_category_grade(session_id: int, category: str):
         conn.close()
 
 
+@app.get("/api/sessions/{session_id}/report", response_class=HTMLResponse)
+def get_session_report(session_id: int):
+    """Generate and return an HTML report for a session."""
+    from reports.generator import generate_report
+    conn = get_connection()
+    try:
+        html = generate_report(conn, session_id)
+        return HTMLResponse(content=html)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    finally:
+        conn.close()
+
+
 # Serve static files (will be mounted in main.py)
 def setup_static_files(app: FastAPI):
     """Setup static file serving for web dashboard."""
