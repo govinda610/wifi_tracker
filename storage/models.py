@@ -78,3 +78,72 @@ def get_connection() -> sqlite3.Connection:
     enable_wal_mode(conn)
     create_schema(conn)
     return conn
+
+
+def create_session(conn: sqlite3.Connection, name: str) -> int:
+    """Create a new monitoring session.
+
+    Args:
+        conn: SQLite connection object
+        name: Human-readable session name
+
+    Returns:
+        ID of the created session
+    """
+    cursor = conn.cursor()
+    started_at = datetime.utcnow().isoformat()
+    cursor.execute("""
+        INSERT INTO sessions (name, started_at, status)
+        VALUES (?, ?, 'RUNNING')
+    """, (name, started_at))
+    conn.commit()
+    return cursor.lastrowid
+
+
+def get_session(conn: sqlite3.Connection, session_id: int) -> Optional[Dict[str, Any]]:
+    """Get a session by ID.
+
+    Args:
+        conn: SQLite connection object
+        session_id: Session ID to retrieve
+
+    Returns:
+        Session dict or None if not found
+    """
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM sessions WHERE id = ?", (session_id,))
+    row = cursor.fetchone()
+    if row:
+        return dict(row)
+    return None
+
+
+def list_sessions(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    """List all sessions, most recent first.
+
+    Args:
+        conn: SQLite connection object
+
+    Returns:
+        List of session dicts
+    """
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM sessions ORDER BY started_at DESC")
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def stop_session(conn: sqlite3.Connection, session_id: int) -> None:
+    """Stop a running session.
+
+    Args:
+        conn: SQLite connection object
+        session_id: Session ID to stop
+    """
+    cursor = conn.cursor()
+    ended_at = datetime.utcnow().isoformat()
+    cursor.execute("""
+        UPDATE sessions
+        SET status = 'COMPLETED', ended_at = ?
+        WHERE id = ? AND status = 'RUNNING'
+    """, (ended_at, session_id))
+    conn.commit()

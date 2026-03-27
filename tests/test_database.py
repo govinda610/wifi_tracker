@@ -3,7 +3,10 @@
 import pytest
 import sqlite3
 import os
-from storage.models import get_connection, get_db_path, create_schema, enable_wal_mode
+from storage.models import (
+    get_connection, get_db_path, create_schema, enable_wal_mode,
+    create_session, get_session, list_sessions, stop_session
+)
 
 
 @pytest.fixture
@@ -80,3 +83,44 @@ def test_get_connection_returns_working_connection(temp_db):
     cursor = temp_db.cursor()
     cursor.execute("SELECT 1")
     assert cursor.fetchone()[0] == 1
+
+
+def test_create_session(temp_db):
+    """Test creating a new session."""
+    session_id = create_session(temp_db, "Test Session")
+
+    assert session_id > 0
+
+    session = get_session(temp_db, session_id)
+    assert session is not None
+    assert session["name"] == "Test Session"
+    assert session["status"] == "RUNNING"
+    assert session["ended_at"] is None
+
+
+def test_get_session_not_found(temp_db):
+    """Test getting a non-existent session."""
+    session = get_session(temp_db, 999)
+    assert session is None
+
+
+def test_list_sessions(temp_db):
+    """Test listing all sessions."""
+    create_session(temp_db, "Session 1")
+    create_session(temp_db, "Session 2")
+
+    sessions = list_sessions(temp_db)
+    assert len(sessions) >= 2
+    # Most recent first
+    assert sessions[0]["started_at"] >= sessions[1]["started_at"]
+
+
+def test_stop_session(temp_db):
+    """Test stopping a running session."""
+    session_id = create_session(temp_db, "Test Session")
+
+    stop_session(temp_db, session_id)
+
+    session = get_session(temp_db, session_id)
+    assert session["status"] == "COMPLETED"
+    assert session["ended_at"] is not None
