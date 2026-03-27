@@ -4,6 +4,7 @@ import asyncio
 import yaml
 import webbrowser
 import os
+from datetime import datetime
 from pathlib import Path
 
 from storage.models import get_connection, create_session, get_session
@@ -51,6 +52,30 @@ async def broadcast_latest_metrics(conn, session_id: int) -> None:
         })
 
 
+async def run_incident_detection(conn, session_id: int) -> None:
+    """Run incident detection on recent metrics and send alerts."""
+    from storage.models import get_session_metrics
+    from analysis.incident_detector import detect_incidents
+    from alerts.notifier import AlertManager
+
+    config = load_config()
+    alert_config = config.get("alerts", {})
+    alert_manager = AlertManager(alert_config)
+
+    metrics = get_session_metrics(conn, session_id)
+    incidents = detect_incidents(metrics)
+
+    for incident in incidents:
+        incident["timestamp"] = datetime.utcnow().isoformat()
+        alert_manager.send_alert(incident)
+        # Broadcast incident to dashboard
+        await manager.broadcast({
+            "type": "incident",
+            "session_id": session_id,
+            "incident": incident,
+        })
+
+
 async def scheduled_ping_with_broadcast(
     conn,
     session_id: int,
@@ -58,6 +83,41 @@ async def scheduled_ping_with_broadcast(
 ) -> None:
     """Scheduled ping collection that also broadcasts to WebSocket."""
     await collect_and_store_ping(conn, session_id, targets)
+    await broadcast_latest_metrics(conn, session_id)
+
+
+async def scheduled_dns_collection(conn, session_id: int, dns_servers: list) -> None:
+    """Scheduled DNS collection."""
+    from collector.dns_monitor import collect_and_store_dns
+    await collect_and_store_dns(conn, session_id, dns_servers)
+    await broadcast_latest_metrics(conn, session_id)
+
+
+async def scheduled_cdn_speed(conn, session_id: int, cdn_hosts: list, plan_mbps: float) -> None:
+    """Scheduled CDN speed test."""
+    from collector.speed_tester import collect_and_store_speed
+    await collect_and_store_speed(conn, session_id, cdn_hosts, plan_mbps)
+    await broadcast_latest_metrics(conn, session_id)
+
+
+async def scheduled_bufferbloat(conn, session_id: int) -> None:
+    """Scheduled bufferbloat test."""
+    from collector.bufferbloat import collect_and_store_bufferbloat
+    await collect_and_store_bufferbloat(conn, session_id)
+    await broadcast_latest_metrics(conn, session_id)
+
+
+async def scheduled_wifi_info(conn, session_id: int) -> None:
+    """Scheduled WiFi info collection."""
+    from collector.wifi_info import collect_and_store_wifi
+    await collect_and_store_wifi(conn, session_id)
+    await broadcast_latest_metrics(conn, session_id)
+
+
+async def scheduled_traceroute(conn, session_id: int, target: str) -> None:
+    """Scheduled traceroute."""
+    from collector.traceroute import collect_and_store_traceroute
+    await collect_and_store_traceroute(conn, session_id, target)
     await broadcast_latest_metrics(conn, session_id)
 
 
@@ -76,29 +136,90 @@ async def main():
     print("Web dashboard configured")
 
     # Create initial session
-    session_name = f"Session {asyncio.get_event_loop().time()}"
+    session_name = datetime.now().strftime("%b %d · %I:%M %p")
     session_id = create_session(conn, session_name)
     print(f"Started session: {session_name} (ID: {session_id})")
 
+    # Store config and session in app state for API access
+    app.state.db_conn = conn
+    app.state.session_id = session_id
+    app.state.config = config
+
     # Setup scheduler
     scheduler = PingScheduler()
-    ping_interval = config["monitoring"].get("ping_interval_seconds", 30)
-    targets = config["targets"]["ping"]
+    monitoring = config.get("monitoring", {})
+    targets = config.get("targets", {})
+    plan_mbps = config.get("plan", {}).get("download_mbps", 100.0)
 
-    scheduler.schedule_ping_collection(
-        interval_seconds=ping_interval,
-        collect_func=scheduled_ping_with_broadcast,
-        conn=conn,
-        targets=targets,
-        session_id=session_id,
+    # Ping collection (every 30s by default)
+    ping_interval = monitoring.get("ping_interval_seconds", 30)
+    ping_targets = targets.get("ping", [])
+    scheduler.schedule_job(
+        "ping_collection", ping_interval,
+        scheduled_ping_with_broadcast, conn, session_id, ping_targets,
     )
+    print(f"Scheduled ping collection every {ping_interval}s")
+
+    # DNS monitoring (every 5 min by default)
+    dns_interval = monitoring.get("dns_check_interval_minutes", 5) * 60
+    dns_servers = targets.get("dns_servers", [])
+    if dns_servers:
+        scheduler.schedule_job(
+            "dns_collection", dns_interval,
+            scheduled_dns_collection, conn, session_id, dns_servers,
+        )
+        print(f"Scheduled DNS monitoring every {dns_interval}s")
+
+    # CDN speed test (every 5 min by default)
+    cdn_interval = monitoring.get("cdn_speed_test_interval_minutes", 5) * 60
+    cdn_hosts = targets.get("cdn_speed_hosts", [])
+    if cdn_hosts:
+        scheduler.schedule_job(
+            "cdn_speed", cdn_interval,
+            scheduled_cdn_speed, conn, session_id, cdn_hosts, plan_mbps,
+        )
+        print(f"Scheduled CDN speed test every {cdn_interval}s")
+
+    # Bufferbloat (every 30 min by default)
+    bloat_interval = monitoring.get("bufferbloat_interval_minutes", 30) * 60
+    scheduler.schedule_job(
+        "bufferbloat", bloat_interval,
+        scheduled_bufferbloat, conn, session_id,
+    )
+    print(f"Scheduled bufferbloat test every {bloat_interval}s")
+
+    # WiFi info (every 1 min by default)
+    wifi_interval = monitoring.get("wifi_scan_interval_minutes", 1) * 60
+    scheduler.schedule_job(
+        "wifi_info", wifi_interval,
+        scheduled_wifi_info, conn, session_id,
+    )
+    print(f"Scheduled WiFi info every {wifi_interval}s")
+
+    # Traceroute (every 15 min by default)
+    trace_interval = monitoring.get("traceroute_interval_minutes", 15) * 60
+    trace_target = targets.get("traceroute_target", "8.8.8.8")
+    scheduler.schedule_job(
+        "traceroute", trace_interval,
+        scheduled_traceroute, conn, session_id, trace_target,
+    )
+    print(f"Scheduled traceroute every {trace_interval}s")
+
+    # Incident detection (every 60s)
+    scheduler.schedule_job(
+        "incident_detection", 60,
+        run_incident_detection, conn, session_id,
+    )
+    print("Scheduled incident detection every 60s")
+
     scheduler.start()
-    print(f"Scheduled ping collection every {ping_interval} seconds")
+    print(f"\nAll {len(scheduler.list_jobs())} collection jobs scheduled")
 
     # Get server config
-    server_host = config["server"].get("host", "127.0.0.1")
-    server_port = config["server"].get("port", 8080)
-    auto_open = config["server"].get("auto_open_browser", True)
+    server_config = config.get("server", {})
+    server_host = server_config.get("host", "127.0.0.1")
+    server_port = server_config.get("port", 8080)
+    auto_open = server_config.get("auto_open_browser", True)
 
     # Build URL
     base_url = f"http://{server_host}:{server_port}"
@@ -117,8 +238,8 @@ async def main():
 
     # Run server (this blocks)
     import uvicorn
-    config = uvicorn.Config(app, host=server_host, port=server_port, log_level="info")
-    server = uvicorn.Server(config)
+    uvicorn_config = uvicorn.Config(app, host=server_host, port=server_port, log_level="info")
+    server = uvicorn.Server(uvicorn_config)
 
     try:
         await server.serve()

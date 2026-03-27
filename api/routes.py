@@ -17,6 +17,8 @@ from storage.models import (
     get_session_metrics,
     get_latest_metrics,
 )
+from analysis.incident_detector import detect_incidents
+from analysis.scorer import calculate_grade, calculate_all_grades, get_session_scores
 
 
 # Pydantic models
@@ -173,6 +175,41 @@ async def websocket_endpoint(websocket: WebSocket):
         manager.disconnect(websocket)
     except Exception:
         manager.disconnect(websocket)
+
+
+@app.get("/api/sessions/{session_id}/scores")
+def get_session_quality_scores(session_id: int):
+    """Get A-F quality scores for a session."""
+    conn = get_connection()
+    try:
+        scores = get_session_scores(conn, session_id)
+        return {"session_id": session_id, "scores": scores}
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/{session_id}/incidents")
+def get_session_incidents(session_id: int):
+    """Get detected incidents for a session."""
+    conn = get_connection()
+    try:
+        metrics = get_session_metrics(conn, session_id)
+        incidents = detect_incidents(metrics)
+        return {"session_id": session_id, "incidents": incidents}
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/{session_id}/grade/{category}")
+def get_session_category_grade(session_id: int, category: str):
+    """Get quality grade for a specific category."""
+    conn = get_connection()
+    try:
+        metrics = get_session_metrics(conn, session_id)
+        result = calculate_grade(category, metrics)
+        return {"session_id": session_id, "category": category, "result": result}
+    finally:
+        conn.close()
 
 
 # Serve static files (will be mounted in main.py)
