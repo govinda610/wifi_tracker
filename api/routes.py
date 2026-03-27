@@ -1,0 +1,184 @@
+"""FastAPI routes for WiFi Doctor."""
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+from typing import List, Optional
+import json
+from datetime import datetime
+
+from storage.models import (
+    get_connection,
+    create_session,
+    get_session,
+    list_sessions,
+    stop_session,
+    get_session_metrics,
+    get_latest_metrics,
+)
+
+
+# Pydantic models
+class SessionCreate(BaseModel):
+    name: Optional[str] = None
+
+
+class SessionResponse(BaseModel):
+    id: int
+    name: str
+    started_at: str
+    ended_at: Optional[str]
+    status: str
+
+
+class MetricResponse(BaseModel):
+    id: int
+    session_id: int
+    timestamp: str
+    metric_type: str
+    target: str
+    value: float
+    unit: Optional[str]
+
+
+# FastAPI app
+app = FastAPI(title="WiFi Doctor")
+
+
+# WebSocket connection manager
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.remove(websocket)
+
+    async def broadcast(self, message: dict):
+        for connection in self.active_connections:
+            try:
+                await connection.send_json(message)
+            except Exception:
+                pass  # Connection may be closed
+
+
+manager = ConnectionManager()
+
+
+def get_auto_session_name() -> str:
+    """Generate auto session name from current timestamp."""
+    return datetime.now().strftime("%b %d · %I:%M %p")
+
+
+# Routes
+@app.post("/api/sessions", response_model=SessionResponse)
+def create_new_session(session: SessionCreate):
+    """Create a new monitoring session."""
+    conn = get_connection()
+    try:
+        name = session.name or get_auto_session_name()
+        session_id = create_session(conn, name)
+
+        session_data = get_session(conn, session_id)
+        if not session_data:
+            raise HTTPException(status_code=500, detail="Failed to create session")
+
+        return session_data
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions", response_model=List[SessionResponse])
+def get_all_sessions():
+    """List all sessions."""
+    conn = get_connection()
+    try:
+        sessions = list_sessions(conn)
+        return sessions
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/{session_id}", response_model=SessionResponse)
+def get_session_by_id(session_id: int):
+    """Get a specific session."""
+    conn = get_connection()
+    try:
+        session = get_session(conn, session_id)
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return session
+    finally:
+        conn.close()
+
+
+@app.post("/api/sessions/{session_id}/stop", response_model=SessionResponse)
+def stop_session_by_id(session_id: int):
+    """Stop a running session."""
+    conn = get_connection()
+    try:
+        stop_session(conn, session_id)
+        session = get_session(conn, session_id)
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return session
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/{session_id}/metrics", response_model=List[MetricResponse])
+def get_session_metrics_by_id(session_id: int, metric_type: Optional[str] = None):
+    """Get metrics for a session."""
+    conn = get_connection()
+    try:
+        metrics = get_session_metrics(conn, session_id, metric_type)
+        return metrics
+    finally:
+        conn.close()
+
+
+@app.get("/api/status")
+def get_live_status():
+    """Get current live status (latest metrics)."""
+    conn = get_connection()
+    try:
+        metrics = get_latest_metrics(conn)
+        # Group by metric type and target
+        status = {}
+        for metric in metrics:
+            key = f"{metric['metric_type']}_{metric['target']}"
+            status[key] = {
+                "value": metric["value"],
+                "unit": metric["unit"],
+                "timestamp": metric["timestamp"],
+            }
+        return status
+    finally:
+        conn.close()
+
+
+@app.websocket("/ws/live")
+async def websocket_endpoint(websocket: WebSocket):
+    """WebSocket endpoint for live metric updates."""
+    await manager.connect(websocket)
+    try:
+        while True:
+            # Keep connection alive, messages sent from scheduler
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
+    except Exception:
+        manager.disconnect(websocket)
+
+
+# Serve static files (will be mounted in main.py)
+def setup_static_files(app: FastAPI):
+    """Setup static file serving for web dashboard."""
+    import os
+    web_dir = os.path.join(os.path.dirname(__file__), "..", "web")
+    if os.path.exists(web_dir):
+        app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
