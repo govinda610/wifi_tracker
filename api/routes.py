@@ -19,6 +19,10 @@ from storage.models import (
 )
 from analysis.incident_detector import detect_incidents
 from analysis.scorer import calculate_grade, calculate_all_grades, get_session_scores
+from analysis.analytics import (
+    get_full_stats, detect_patterns, compute_correlations,
+    detect_anomalies, compare_sessions, generate_forensic_summary,
+)
 
 
 # Pydantic models
@@ -222,6 +226,83 @@ def get_session_report(session_id: int):
         return HTMLResponse(content=html)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/{session_id}/analytics/stats")
+def get_session_analytics_stats(session_id: int):
+    """Get statistical summary for a session."""
+    conn = get_connection()
+    try:
+        metrics = get_session_metrics(conn, session_id)
+        stats = get_full_stats(metrics)
+        return {"session_id": session_id, "statistics": stats}
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/{session_id}/analytics/patterns")
+def get_session_analytics_patterns(session_id: int):
+    """Get detected patterns for a session."""
+    conn = get_connection()
+    try:
+        metrics = get_session_metrics(conn, session_id)
+        patterns = detect_patterns(metrics)
+        return {"session_id": session_id, "patterns": patterns}
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/{session_id}/analytics/correlations")
+def get_session_analytics_correlations(session_id: int):
+    """Get metric correlations for a session."""
+    conn = get_connection()
+    try:
+        metrics = get_session_metrics(conn, session_id)
+        corrs = compute_correlations(metrics)
+        return {"session_id": session_id, "correlations": corrs}
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/{session_id}/analytics/anomalies")
+def get_session_analytics_anomalies(session_id: int):
+    """Get detected anomalies for a session."""
+    conn = get_connection()
+    try:
+        metrics = get_session_metrics(conn, session_id)
+        anomalies = detect_anomalies(metrics)
+        return {"session_id": session_id, "anomalies": anomalies}
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/{session_id}/forensics")
+def get_session_forensics(session_id: int):
+    """Get complete forensic analysis for a session."""
+    conn = get_connection()
+    try:
+        metrics = get_session_metrics(conn, session_id)
+        summary = generate_forensic_summary(metrics)
+        return {"session_id": session_id, "forensics": summary}
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/compare")
+def compare_two_sessions(session_a: int, session_b: int):
+    """Compare metrics between two sessions."""
+    conn = get_connection()
+    try:
+        metrics_a = get_session_metrics(conn, session_a)
+        metrics_b = get_session_metrics(conn, session_b)
+        if not metrics_a:
+            raise HTTPException(status_code=404, detail=f"Session {session_a} not found or empty")
+        if not metrics_b:
+            raise HTTPException(status_code=404, detail=f"Session {session_b} not found or empty")
+        comparison = compare_sessions(metrics_a, metrics_b)
+        return {"session_a": session_a, "session_b": session_b, "comparison": comparison}
     finally:
         conn.close()
 
