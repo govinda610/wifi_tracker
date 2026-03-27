@@ -7,53 +7,155 @@
     <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body>
-    <div class="container">
-        <header>
-            <h1>WiFi Doctor</h1>
-            <div class="session-info">
-                <span class="session-name" id="sessionName">Loading...</span>
-                <button id="startBtn" class="btn btn-success">Start</button>
-                <button id="stopBtn" class="btn btn-danger">Stop</button>
+    <div class="app">
+        <header class="app-header">
+            <div class="header-left">
+                <h1 class="logo">WiFi Doctor</h1>
+                <span class="session-badge" id="sessionBadge">No session</span>
+            </div>
+            <div class="header-right">
+                <span class="session-name" id="sessionName"></span>
+                <button id="startBtn" class="btn btn-sm btn-success">Start</button>
+                <button id="stopBtn" class="btn btn-sm btn-danger" disabled>Stop</button>
+                <button id="reportBtn" class="btn btn-sm btn-outline">Report</button>
             </div>
         </header>
 
-        <main>
-            <section class="status-cards" id="statusCards">
-                <!-- Status cards will be inserted here by JavaScript -->
-            </section>
+        <nav class="tab-bar">
+            <button class="tab active" data-tab="overview">Overview</button>
+            <button class="tab" data-tab="quality">Quality</button>
+            <button class="tab" data-tab="incidents">Incidents</button>
+            <button class="tab" data-tab="analytics">Analytics</button>
+            <button class="tab" data-tab="history">History</button>
+        </nav>
 
-            <section class="chart-section">
-                <div class="chart-header">
-                    <h2>Ping Latency (ms)</h2>
-                    <div class="chart-controls">
-                        <select id="targetSelect" multiple>
-                            <!-- Target options will be inserted here -->
-                        </select>
+        <main class="tab-content">
+            <!-- Overview Tab -->
+            <section class="tab-pane active" id="tab-overview">
+                <div class="status-cards" id="statusCards">
+                    <p class="placeholder-text">Waiting for data...</p>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Ping Latency</h2>
+                    </div>
+                    <div class="chart-container">
+                        <canvas id="pingChart"></canvas>
                     </div>
                 </div>
-                <div class="chart-container">
-                    <canvas id="pingChart"></canvas>
+
+                <div class="stats-row">
+                    <div class="stat-card">
+                        <span class="stat-label">Min</span>
+                        <span class="stat-value" id="minLatency">--</span>
+                    </div>
+                    <div class="stat-card">
+                        <span class="stat-label">Avg</span>
+                        <span class="stat-value" id="avgLatency">--</span>
+                    </div>
+                    <div class="stat-card">
+                        <span class="stat-label">Max</span>
+                        <span class="stat-value" id="maxLatency">--</span>
+                    </div>
+                    <div class="stat-card">
+                        <span class="stat-label">Loss</span>
+                        <span class="stat-value" id="packetLoss">--</span>
+                    </div>
+                    <div class="stat-card">
+                        <span class="stat-label">Jitter</span>
+                        <span class="stat-value" id="avgJitter">--</span>
+                    </div>
+                    <div class="stat-card">
+                        <span class="stat-label">Speed</span>
+                        <span class="stat-value" id="avgSpeed">--</span>
+                    </div>
+                </div>
+
+                <div class="card" id="incidentBanner" style="display:none">
+                    <div class="incident-alert">
+                        <span class="incident-icon" id="incidentIcon"></span>
+                        <span id="incidentMessage"></span>
+                    </div>
                 </div>
             </section>
 
-            <section class="stats-section">
-                <h2>Session Statistics</h2>
-                <div class="stats-grid" id="statsGrid">
-                    <div class="stat-card">
-                        <h3>Min Latency</h3>
-                        <p class="stat-value" id="minLatency">--</p>
+            <!-- Quality Tab -->
+            <section class="tab-pane" id="tab-quality">
+                <div class="grades-grid" id="gradesGrid">
+                    <p class="placeholder-text">Loading quality scores...</p>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Score Details</h2>
                     </div>
-                    <div class="stat-card">
-                        <h3>Max Latency</h3>
-                        <p class="stat-value" id="maxLatency">--</p>
+                    <div id="scoreDetails">
+                        <p class="placeholder-text">Select a category above</p>
                     </div>
-                    <div class="stat-card">
-                        <h3>Avg Latency</h3>
-                        <p class="stat-value" id="avgLatency">--</p>
+                </div>
+            </section>
+
+            <!-- Incidents Tab -->
+            <section class="tab-pane" id="tab-incidents">
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Detected Incidents</h2>
+                        <span class="badge" id="incidentCount">0</span>
                     </div>
-                    <div class="stat-card">
-                        <h3>Packet Loss</h3>
-                        <p class="stat-value" id="packetLoss">--</p>
+                    <div id="incidentsList">
+                        <p class="placeholder-text">No incidents detected yet</p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Analytics Tab -->
+            <section class="tab-pane" id="tab-analytics">
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Statistical Summary</h2>
+                    </div>
+                    <div id="statsTable">
+                        <p class="placeholder-text">Loading statistics...</p>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Patterns</h2>
+                    </div>
+                    <div id="patternsList">
+                        <p class="placeholder-text">Analyzing patterns...</p>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Anomalies</h2>
+                    </div>
+                    <div id="anomaliesList">
+                        <p class="placeholder-text">Scanning for anomalies...</p>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Correlations</h2>
+                    </div>
+                    <div id="correlationsList">
+                        <p class="placeholder-text">Computing correlations...</p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- History Tab -->
+            <section class="tab-pane" id="tab-history">
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Session History</h2>
+                    </div>
+                    <div id="sessionsList">
+                        <p class="placeholder-text">Loading sessions...</p>
                     </div>
                 </div>
             </section>
