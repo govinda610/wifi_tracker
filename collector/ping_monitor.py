@@ -158,3 +158,57 @@ def resolve_auto_targets(targets: List[Dict[str, str]]) -> List[Dict[str, str]]:
         else:
             resolved.append(target)
     return resolved
+
+
+async def collect_and_store_ping(
+    conn,
+    session_id: int,
+    targets: List[Dict[str, str]],
+) -> List[Dict[str, Any]]:
+    """Ping targets and store results in database.
+
+    Args:
+        conn: SQLite connection object
+        session_id: Current session ID
+        targets: List of target dicts with 'name' and 'host' keys
+
+    Returns:
+        List of ping results with database IDs
+    """
+    from storage.models import insert_metric
+
+    resolved_targets = resolve_auto_targets(targets)
+    ping_results = await ping_multiple_targets(resolved_targets)
+
+    for result in ping_results:
+        if result.get("avg_rtt_ms") is not None:
+            insert_metric(
+                conn,
+                session_id,
+                "ping_rtt",
+                result["name"],
+                result["avg_rtt_ms"],
+                "ms",
+            )
+
+        if result.get("packet_loss_pct") is not None:
+            insert_metric(
+                conn,
+                session_id,
+                "packet_loss",
+                result["name"],
+                result["packet_loss_pct"],
+                "%",
+            )
+
+        if result.get("jitter_ms") is not None:
+            insert_metric(
+                conn,
+                session_id,
+                "jitter",
+                result["name"],
+                result["jitter_ms"],
+                "ms",
+            )
+
+    return ping_results
