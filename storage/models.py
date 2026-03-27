@@ -147,3 +147,100 @@ def stop_session(conn: sqlite3.Connection, session_id: int) -> None:
         WHERE id = ? AND status = 'RUNNING'
     """, (ended_at, session_id))
     conn.commit()
+
+
+def insert_metric(
+    conn: sqlite3.Connection,
+    session_id: int,
+    metric_type: str,
+    target: str,
+    value: float,
+    unit: str,
+) -> None:
+    """Insert a metric reading.
+
+    Args:
+        conn: SQLite connection object
+        session_id: Session ID
+        metric_type: Type of metric (e.g., 'ping_rtt', 'packet_loss')
+        target: Target host (e.g., '8.8.8.8')
+        value: Metric value
+        unit: Unit of measurement (e.g., 'ms', '%')
+    """
+    cursor = conn.cursor()
+    timestamp = datetime.utcnow().isoformat()
+    cursor.execute("""
+        INSERT INTO metrics (session_id, timestamp, metric_type, target, value, unit)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (session_id, timestamp, metric_type, target, value, unit))
+    conn.commit()
+
+
+def get_session_metrics(
+    conn: sqlite3.Connection,
+    session_id: int,
+    metric_type: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Get metrics for a session.
+
+    Args:
+        conn: SQLite connection object
+        session_id: Session ID
+        metric_type: Optional filter by metric type
+
+    Returns:
+        List of metric dicts
+    """
+    cursor = conn.cursor()
+    if metric_type:
+        cursor.execute("""
+            SELECT * FROM metrics
+            WHERE session_id = ? AND metric_type = ?
+            ORDER BY timestamp ASC
+        """, (session_id, metric_type))
+    else:
+        cursor.execute("""
+            SELECT * FROM metrics
+            WHERE session_id = ?
+            ORDER BY timestamp ASC
+        """, (session_id,))
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_latest_metrics(
+    conn: sqlite3.Connection,
+    metric_type: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Get the most recent metric for each target.
+
+    Args:
+        conn: SQLite connection object
+        metric_type: Optional filter by metric type
+
+    Returns:
+        List of most recent metric dicts
+    """
+    cursor = conn.cursor()
+    if metric_type:
+        cursor.execute("""
+            SELECT m1.* FROM metrics m1
+            INNER JOIN (
+                SELECT target, MAX(timestamp) as max_time
+                FROM metrics
+                WHERE metric_type = ?
+                GROUP BY target
+            ) m2 ON m1.target = m2.target AND m1.timestamp = m2.max_time
+            WHERE m1.metric_type = ?
+        """, (metric_type, metric_type))
+    else:
+        cursor.execute("""
+            SELECT m1.* FROM metrics m1
+            INNER JOIN (
+                SELECT metric_type, target, MAX(timestamp) as max_time
+                FROM metrics
+                GROUP BY metric_type, target
+            ) m2 ON m1.metric_type = m2.metric_type
+                AND m1.target = m2.target
+                AND m1.timestamp = m2.max_time
+        """)
+    return [dict(row) for row in cursor.fetchall()]

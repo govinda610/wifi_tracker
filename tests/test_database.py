@@ -5,7 +5,8 @@ import sqlite3
 import os
 from storage.models import (
     get_connection, get_db_path, create_schema, enable_wal_mode,
-    create_session, get_session, list_sessions, stop_session
+    create_session, get_session, list_sessions, stop_session,
+    insert_metric, get_session_metrics, get_latest_metrics
 )
 
 
@@ -124,3 +125,43 @@ def test_stop_session(temp_db):
     session = get_session(temp_db, session_id)
     assert session["status"] == "COMPLETED"
     assert session["ended_at"] is not None
+
+
+def test_insert_metric(temp_db):
+    """Test inserting a metric."""
+    session_id = create_session(temp_db, "Test Session")
+
+    insert_metric(temp_db, session_id, "ping_rtt", "8.8.8.8", 25.5, "ms")
+
+    metrics = get_session_metrics(temp_db, session_id)
+    assert len(metrics) == 1
+    assert metrics[0]["metric_type"] == "ping_rtt"
+    assert metrics[0]["value"] == 25.5
+    assert metrics[0]["unit"] == "ms"
+
+
+def test_get_session_metrics_filtered(temp_db):
+    """Test getting metrics filtered by type."""
+    session_id = create_session(temp_db, "Test Session")
+
+    insert_metric(temp_db, session_id, "ping_rtt", "8.8.8.8", 25.5, "ms")
+    insert_metric(temp_db, session_id, "packet_loss", "8.8.8.8", 0.0, "%")
+
+    ping_metrics = get_session_metrics(temp_db, session_id, "ping_rtt")
+    assert len(ping_metrics) == 1
+    assert ping_metrics[0]["metric_type"] == "ping_rtt"
+
+
+def test_get_latest_metrics(temp_db):
+    """Test getting the latest metric for each target."""
+    session_id = create_session(temp_db, "Test Session")
+
+    # Insert older metric
+    insert_metric(temp_db, session_id, "ping_rtt", "8.8.8.8", 50.0, "ms")
+
+    # Insert newer metric
+    insert_metric(temp_db, session_id, "ping_rtt", "8.8.8.8", 25.0, "ms")
+
+    latest = get_latest_metrics(temp_db, "ping_rtt")
+    assert len(latest) == 1
+    assert latest[0]["value"] == 25.0
