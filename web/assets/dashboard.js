@@ -3,11 +3,107 @@
 let currentSessionId = null;
 let metricsByTarget = {};
 let websocket = null;
-let pingChart = null;
+let charts = {};
+
+// Chart color palette (matches CSS variables)
+const SERIES_COLORS = ['#38BDF8', '#34D399', '#FBBF24', '#F87171', '#A78BFA', '#FB923C'];
+
+// Chart definitions — each key = one chart instance
+const CHART_DEFS = {
+    ping: {
+        canvasId: 'pingChart',
+        metricTypes: ['ping_rtt'],
+        multiTarget: true,    // one line per ping target
+        yAxisLabel: 'ms',
+        color: '#38BDF8',
+        gradient: true,
+        beginAtZero: false
+    },
+    downloadSpeed: {
+        canvasId: 'downloadSpeedChart',
+        metricTypes: ['download_speed_cdn', 'download_speed_ookla'],
+        multiTarget: false,
+        yAxisLabel: 'Mbps',
+        color: '#34D399',
+        gradient: true,
+        beginAtZero: true,
+        planLine: true,
+        planKey: 'download_mbps'
+    },
+    packetLoss: {
+        canvasId: 'packetLossChart',
+        metricTypes: ['packet_loss'],
+        multiTarget: true,
+        yAxisLabel: '%',
+        color: '#38BDF8',
+        gradient: true,
+        beginAtZero: true,
+        thresholds: [
+            { value: 1, color: '#FBBF24', label: 'Warning (1%)' },
+            { value: 5, color: '#F87171', label: 'Critical (5%)' }
+        ]
+    },
+    jitter: {
+        canvasId: 'jitterChart',
+        metricTypes: ['jitter'],
+        multiTarget: true,
+        yAxisLabel: 'ms',
+        color: '#A78BFA',
+        gradient: true,
+        beginAtZero: true,
+        thresholds: [
+            { value: 10, color: '#FBBF24', label: 'Warning (10ms)' },
+            { value: 40, color: '#F87171', label: 'Critical (40ms)' }
+        ]
+    },
+    uploadSpeed: {
+        canvasId: 'uploadSpeedChart',
+        metricTypes: ['upload_speed_ookla'],
+        multiTarget: false,
+        yAxisLabel: 'Mbps',
+        color: '#F472B6',
+        gradient: true,
+        beginAtZero: true,
+        planLine: true,
+        planKey: 'upload_mbps'
+    },
+    bufferbloat: {
+        canvasId: 'bufferbloatChart',
+        metricTypes: ['bufferbloat_idle_ping', 'bufferbloat_loaded_ping'],
+        multiTarget: false,
+        yAxisLabel: 'ms',
+        dualLine: true,
+        colors: ['#34D399', '#38BDF8'],
+        labels: ['Idle Ping', 'Loaded Ping'],
+        fillBetween: true,
+        fillColor: 'rgba(248, 113, 113, 0.15)',
+        beginAtZero: true
+    },
+    dns: {
+        canvasId: 'dnsChart',
+        metricTypes: ['dns_resolution_time'],
+        multiTarget: true,
+        yAxisLabel: 'ms',
+        color: '#FBBF24',
+        gradient: true,
+        beginAtZero: true
+    },
+    wifiSignal: {
+        canvasId: 'wifiSignalChart',
+        metricTypes: ['wifi_rssi'],
+        multiTarget: false,
+        yAxisLabel: 'dBm',
+        color: '#A78BFA',
+        gradient: true,
+        invertedAxis: true,
+        yMin: -100,
+        yMax: -20
+    }
+};
 
 // ==================== Initialization ====================
 document.addEventListener('DOMContentLoaded', () => {
-    initializeChart();
+    initializeAllCharts();
     setupEventListeners();
     setupTabs();
     setupMobileMenu();
@@ -15,167 +111,323 @@ document.addEventListener('DOMContentLoaded', () => {
     connectWebSocket();
 });
 
-// ==================== Tab Navigation ====================
-function setupTabs() {
-    document.querySelectorAll('.nav-item').forEach(item => {
-        item.addEventListener('click', (e) => {
-            e.preventDefault();
-            // Remove active from all nav items
-            document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-            // Remove active from all tab panes
-            document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
-            
-            // Activate clicked item
-            item.classList.add('active');
-            const tabId = 'tab-' + item.dataset.tab;
-            document.getElementById(tabId).classList.add('active');
-            
-            // Update breadcrumb
-            const breadcrumb = document.getElementById('breadcrumbPage');
-            if (breadcrumb) breadcrumb.textContent = item.querySelector('.nav-text').textContent;
-            
-            // Close mobile sidebar
-            document.getElementById('sidebar').classList.remove('open');
-            document.getElementById('sidebarOverlay').classList.remove('active');
-            
-            // Trigger tab-specific loads
-            onTabSwitch(item.dataset.tab);
-        });
-    });
-}
+// ==================== Chart.js Plugins ====================
+const crosshairPlugin = {
+    id: 'crosshair',
+    afterDraw(chart, args, options) {
+        if (chart.tooltip && chart.tooltip._active && chart.tooltip._active.length) {
+            const activePoint = chart.tooltip._active[0];
+            const ctx = chart.ctx;
+            const x = activePoint.element.x;
+            const topY = chart.chartArea.top;
+            const bottomY = chart.chartArea.bottom;
 
-function setupMobileMenu() {
-    const menuToggle = document.getElementById('menuToggle');
-    const sidebar = document.getElementById('sidebar');
-    const overlay = document.getElementById('sidebarOverlay');
-
-    if (menuToggle && sidebar && overlay) {
-        menuToggle.addEventListener('click', () => {
-            sidebar.classList.toggle('open');
-            overlay.classList.toggle('active');
-        });
-
-        overlay.addEventListener('click', () => {
-            sidebar.classList.remove('open');
-            overlay.classList.remove('active');
-        });
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(x, topY);
+            ctx.lineTo(x, bottomY);
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
+            ctx.setLineDash([4, 4]);
+            ctx.stroke();
+            ctx.restore();
+        }
     }
+};
+Chart.register(crosshairPlugin);
+
+// ==================== Chart Factory ====================
+function createGradient(ctx, chartArea, color) {
+    if (!chartArea) return color;
+    const gradient = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+    gradient.addColorStop(0, color + '40');  // 25% opacity at top
+    gradient.addColorStop(1, color + '00');  // 0% at bottom
+    return gradient;
 }
 
-function onTabSwitch(tabName) {
-    if (!currentSessionId && tabName !== 'history') return;
-    
-    if (tabName === 'quality') loadQualityScores();
-    if (tabName === 'incidents') loadIncidents();
-    if (tabName === 'analytics') loadAnalytics();
-    if (tabName === 'history') loadHistory();
-}
-
-// ==================== Chart.js ====================
-function initializeChart() {
-    const ctx = document.getElementById('pingChart').getContext('2d');
-    pingChart = new Chart(ctx, {
+function buildChartConfig(def) {
+    const config = {
         type: 'line',
         data: { labels: [], datasets: [] },
         options: {
             responsive: true,
             maintainAspectRatio: false,
-            animation: { duration: 0 },
+            animation: { duration: 300, easing: 'easeOutQuart' },
+            interaction: { mode: 'index', intersect: false },
             scales: {
                 x: {
-                    display: true,
-                    ticks: { color: '#888', maxTicksLimit: 10 },
-                    grid: { color: '#2a2a4a' }
+                    ticks: { color: '#64748B', maxTicksLimit: 8, font: { size: 11 } },
+                    grid: { color: 'rgba(148, 163, 184, 0.06)', drawBorder: false }
                 },
                 y: {
-                    display: true,
-                    title: { display: true, text: 'ms', color: '#888' },
-                    ticks: { color: '#888' },
-                    grid: { color: '#2a2a4a' }
+                    beginAtZero: def.beginAtZero || false,
+                    ticks: { color: '#64748B', font: { size: 11 } },
+                    grid: { color: 'rgba(148, 163, 184, 0.06)', drawBorder: false },
+                    title: { display: true, text: def.yAxisLabel, color: '#64748B', font: { size: 11 } }
                 }
             },
             plugins: {
-                legend: { labels: { color: '#e8e8e8' } }
+                legend: {
+                    position: 'bottom',
+                    labels: {
+                        color: '#94A3B8', usePointStyle: true, pointStyle: 'circle',
+                        padding: 20, font: { size: 12 }
+                    },
+                    onHover: function(event, legendItem, legend) {
+                        const chart = legend.chart;
+                        chart.data.datasets.forEach((ds, i) => {
+                            ds.borderColor = i === legendItem.datasetIndex
+                                ? ds._originalColor
+                                : ds._originalColor + '40';
+                        });
+                        chart.update('none');
+                    },
+                    onLeave: function(event, legendItem, legend) {
+                        const chart = legend.chart;
+                        chart.data.datasets.forEach(ds => {
+                            ds.borderColor = ds._originalColor;
+                        });
+                        chart.update('none');
+                    }
+                },
+                tooltip: {
+                    backgroundColor: '#1E293B',
+                    titleColor: '#F1F5F9',
+                    bodyColor: '#94A3B8',
+                    borderColor: 'rgba(148, 163, 184, 0.15)',
+                    borderWidth: 1, cornerRadius: 8, padding: 12,
+                    displayColors: true, boxPadding: 4,
+                    callbacks: {
+                        label: function(context) {
+                            return ` ${context.dataset.label}: ${context.parsed.y} ${def.yAxisLabel}`;
+                        }
+                    }
+                }
             }
+        }
+    };
+
+    if (def.invertedAxis) {
+        config.options.scales.y.min = def.yMin;
+        config.options.scales.y.max = def.yMax;
+    }
+
+    if (def.thresholds) {
+        config.options.plugins.annotation = { annotations: {} };
+        def.thresholds.forEach((t, i) => {
+            config.options.plugins.annotation.annotations[`threshold${i}`] = {
+                type: 'line', yMin: t.value, yMax: t.value,
+                borderColor: t.color, borderWidth: 1.5, borderDash: [6, 4],
+                label: { display: true, content: t.label, position: 'start',
+                         backgroundColor: t.color + '30', color: t.color, font: { size: 10 } }
+            };
+        });
+    }
+
+    return config;
+}
+
+function initializeAllCharts() {
+    Object.entries(CHART_DEFS).forEach(([key, def]) => {
+        const canvas = document.getElementById(def.canvasId);
+        if (!canvas) return;
+        charts[key] = new Chart(canvas.getContext('2d'), buildChartConfig(def));
+    });
+}
+
+// ==================== Update Logic ====================
+function updateAllCharts() {
+    const targets = Object.keys(metricsByTarget);
+    if (targets.length === 0) return;
+
+    Object.entries(CHART_DEFS).forEach(([key, def]) => {
+        const chart = charts[key];
+        if (!chart) return;
+
+        let datasets = [];
+        let labels = [];
+
+        if (def.multiTarget) {
+            datasets = targets.map((target, idx) => {
+                const metrics = metricsByTarget[target].filter(m => def.metricTypes.includes(m.metric_type));
+                if (idx === 0) labels = metrics.map(m => new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+                
+                const color = SERIES_COLORS[idx % SERIES_COLORS.length];
+                return {
+                    label: target,
+                    data: metrics.map(m => m.value),
+                    borderColor: color,
+                    _originalColor: color,
+                    backgroundColor: def.gradient ? createGradient(chart.ctx, chart.chartArea, color) : color + '20',
+                    borderWidth: 2,
+                    tension: 0.3,
+                    pointRadius: 0,
+                    pointHoverRadius: 6,
+                    fill: !!def.gradient
+                };
+            });
+        } else if (def.dualLine) {
+            const allMetrics = Object.values(metricsByTarget).flat();
+            labels = [...new Set(allMetrics.map(m => new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })))].slice(-100);
+            
+            datasets = def.metricTypes.map((type, idx) => {
+                const metrics = allMetrics.filter(m => m.metric_type === type).slice(-100);
+                const color = def.colors[idx];
+                return {
+                    label: def.labels[idx],
+                    data: metrics.map(m => m.value),
+                    borderColor: color,
+                    _originalColor: color,
+                    borderWidth: 2,
+                    tension: 0.3,
+                    pointRadius: 0,
+                    pointHoverRadius: 6,
+                    fill: false
+                };
+            });
+        } else {
+            const allMetrics = Object.values(metricsByTarget).flat()
+                .filter(m => def.metricTypes.includes(m.metric_type))
+                .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))
+                .slice(-100);
+            
+            labels = allMetrics.map(m => new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+            const color = def.color;
+            datasets = [{
+                label: def.yAxisLabel,
+                data: allMetrics.map(m => m.value),
+                borderColor: color,
+                _originalColor: color,
+                backgroundColor: def.gradient ? createGradient(chart.ctx, chart.chartArea, color) : color + '20',
+                borderWidth: 2,
+                tension: 0.3,
+                pointRadius: 0,
+                pointHoverRadius: 6,
+                fill: !!def.gradient
+            }];
+        }
+
+        chart.data.labels = labels;
+        chart.data.datasets = datasets;
+        chart.update('none');
+    });
+}
+
+function updateHealthGauges() {
+    const container = document.getElementById('healthGauges');
+    if (!container) return;
+    const allMetrics = Object.values(metricsByTarget).flat();
+
+    const gauges = [
+        { label: 'Avg Latency', unit: 'ms', type: 'ping_rtt', good: 30, warn: 80, invert: true },
+        { label: 'Download Speed', unit: 'Mbps', type: 'download_speed_cdn', good: 80, warn: 50, invert: false },
+        { label: 'Packet Loss', unit: '%', type: 'packet_loss', good: 1, warn: 5, invert: true },
+        { label: 'Jitter', unit: 'ms', type: 'jitter', good: 10, warn: 30, invert: true },
+    ];
+
+    container.innerHTML = gauges.map(g => {
+        const values = allMetrics.filter(m => m.metric_type === g.type).map(m => m.value).filter(v => v !== null);
+        const avg = values.length > 0 ? values.reduce((a, b) => a + b, 0) / values.length : null;
+        const displayVal = avg !== null ? avg.toFixed(1) : '--';
+
+        let color = '#34D399';  // green
+        if (avg !== null) {
+            if (g.invert) {
+                if (avg >= g.warn) color = '#F87171';
+                else if (avg >= g.good) color = '#FBBF24';
+            } else {
+                if (avg < g.warn) color = '#F87171';
+                else if (avg < g.good) color = '#FBBF24';
+            }
+        }
+
+        const maxVal = g.invert ? g.warn * 2 : 200;
+        const pct = avg !== null ? Math.min(avg / maxVal, 1) : 0;
+        const offset = 251 - (pct * 251);
+
+        return `
+        <div class="health-gauge">
+            <svg viewBox="0 0 100 100" class="gauge-ring">
+                <circle cx="50" cy="50" r="40" fill="none" stroke="var(--bg-card-elevated)" stroke-width="8"/>
+                <circle cx="50" cy="50" r="40" fill="none" stroke="${color}" stroke-width="8"
+                    stroke-dasharray="251" stroke-dashoffset="${offset}"
+                    transform="rotate(-90 50 50)" stroke-linecap="round"
+                    class="gauge-ring-value"/>
+            </svg>
+            <div class="gauge-text">
+                <span class="gauge-number" style="color:${color}">${displayVal}</span>
+                <span class="gauge-unit">${g.unit}</span>
+            </div>
+            <div class="gauge-label">${g.label}</div>
+        </div>`;
+    }).join('');
+}
+
+function updateUtilizationGauge() {
+    const allMetrics = Object.values(metricsByTarget).flat();
+    const speeds = allMetrics.filter(m => m.metric_type === 'download_speed_cdn').map(m => m.value).filter(v => v != null);
+    const avgSpeed = speeds.length > 0 ? speeds.reduce((a, b) => a + b, 0) / speeds.length : 0;
+    const planSpeed = 100; // Hardcoded for now
+    const pct = planSpeed > 0 ? (avgSpeed / planSpeed) * 100 : 0;
+    const arcLength = 251;
+    const offset = arcLength - (Math.min(pct, 100) / 100 * arcLength);
+
+    const arc = document.getElementById('utilizationArc');
+    const value = document.getElementById('utilizationValue');
+    const label = document.getElementById('utilizationLabel');
+    if (arc) arc.setAttribute('stroke-dashoffset', offset);
+    if (value) value.textContent = pct > 0 ? pct.toFixed(1) + '%' : '--';
+    if (label) label.textContent = `${avgSpeed.toFixed(0)} of ${planSpeed} Mbps`;
+}
+
+function renderSparkline(containerId, data, color) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    
+    const canvas = document.createElement('canvas');
+    canvas.width = 80; canvas.height = 24;
+    canvas.className = 'sparkline-canvas';
+    container.innerHTML = '';
+    container.appendChild(canvas);
+
+    new Chart(canvas.getContext('2d'), {
+        type: 'line',
+        data: { labels: data.map((_, i) => i), datasets: [{
+            data: data, borderColor: color, borderWidth: 1.5,
+            pointRadius: 0, tension: 0.4, fill: false
+        }]},
+        options: {
+            responsive: false, animation: false,
+            scales: { x: { display: false }, y: { display: false } },
+            plugins: { legend: { display: false }, tooltip: { enabled: false } }
         }
     });
 }
 
-function updateChart() {
-    const targets = Object.keys(metricsByTarget);
-    if (targets.length === 0) {
-        pingChart.data.labels = [];
-        pingChart.data.datasets = [];
-        pingChart.update();
-        return;
-    }
-
-    const firstTarget = targets[0];
-    const timestamps = metricsByTarget[firstTarget].map(m => {
-        const d = new Date(m.timestamp);
-        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    });
-
-    const colors = ['#4fc3f7', '#81c784', '#ffb74d', '#e57373', '#ba68c8'];
-    const datasets = targets.map((target, index) => {
-        const values = metricsByTarget[target]
-            .filter(m => m.metric_type === 'ping_rtt')
-            .map(m => m.value);
-        return {
-            label: target,
-            data: values,
-            borderColor: colors[index % colors.length],
-            backgroundColor: colors[index % colors.length] + '20',
-            borderWidth: 1.5,
-            tension: 0.3,
-            pointRadius: 1,
-            fill: true,
-        };
-    });
-
-    pingChart.data.labels = timestamps;
-    pingChart.data.datasets = datasets;
-    pingChart.update();
-}
-
-// ==================== Status Cards ====================
+// ==================== UI Updates ====================
 function updateStatusCards() {
     const container = document.getElementById('statusCards');
     const targets = Object.keys(metricsByTarget);
 
     if (targets.length === 0) {
-        container.innerHTML = `
-            <div class="status-card skeleton-card">
-                <div class="skeleton" style="width:60%;height:12px;margin-bottom:12px"></div>
-                <div class="skeleton" style="width:40%;height:28px;margin-bottom:8px"></div>
-                <div class="skeleton" style="width:80%;height:10px"></div>
-            </div>`.repeat(4);
+        container.innerHTML = `<div class="status-card skeleton-card">...</div>`.repeat(4);
         return;
     }
 
     let cards = '';
     targets.forEach(target => {
         const pings = metricsByTarget[target].filter(m => m.metric_type === 'ping_rtt');
-        const loss = metricsByTarget[target].filter(m => m.metric_type === 'packet_loss');
-        const jitter = metricsByTarget[target].filter(m => m.metric_type === 'jitter');
-
         const latestPing = pings.length > 0 ? pings[pings.length - 1].value : null;
-        const latestLoss = loss.length > 0 ? loss[loss.length - 1].value : null;
-        const latestJitter = jitter.length > 0 ? jitter[jitter.length - 1].value : null;
-
         const pingClass = latestPing === null ? '' : latestPing < 30 ? 'status-value-good' : latestPing < 100 ? 'status-value-warn' : 'status-value-bad';
 
         cards += `
             <div class="status-card">
                 <div class="status-label">${target}</div>
                 <div class="status-value ${pingClass}">${latestPing !== null ? latestPing.toFixed(1) : '--'} <span style="font-size:12px;font-weight:400;color:var(--text-muted)">ms</span></div>
-                <div class="status-card-footer">
-                    Loss: ${latestLoss !== null ? latestLoss.toFixed(1) : '--'}% | Jitter: ${latestJitter !== null ? latestJitter.toFixed(1) : '--'}ms
-                </div>
+                <div id="sparkline-${target.replace(/\./g, '-')}" class="sparkline-container"></div>
             </div>`;
     });
 
-    // Add speed card if we have speed data
     const allMetrics = Object.values(metricsByTarget).flat();
     const speedMetrics = allMetrics.filter(m => m.metric_type === 'download_speed_cdn');
     if (speedMetrics.length > 0) {
@@ -184,29 +436,36 @@ function updateStatusCards() {
             <div class="status-card" style="border-left-color: var(--accent-secondary)">
                 <div class="status-label">Download Speed</div>
                 <div class="status-value status-value-good">${latestSpeed.toFixed(1)} <span style="font-size:12px;font-weight:400;color:var(--text-muted)">Mbps</span></div>
-                <div class="status-card-footer">CDN micro-test</div>
+                <div id="sparkline-speed" class="sparkline-container"></div>
             </div>`;
     }
 
-    // Add WiFi info card
     const wifiMetrics = allMetrics.filter(m => m.metric_type === 'wifi_rssi');
     if (wifiMetrics.length > 0) {
         const rssi = wifiMetrics[wifiMetrics.length - 1].value;
-        const quality = rssi > -50 ? 'Excellent' : rssi > -60 ? 'Good' : rssi > -70 ? 'Fair' : 'Poor';
         const qualityClass = rssi > -60 ? 'status-value-good' : rssi > -70 ? 'status-value-warn' : 'status-value-bad';
-        
         cards += `
             <div class="status-card" style="border-left-color: var(--accent-tertiary)">
                 <div class="status-label">WiFi Signal</div>
                 <div class="status-value ${qualityClass}">${rssi} <span style="font-size:12px;font-weight:400;color:var(--text-muted)">dBm</span></div>
-                <div class="status-card-footer">${quality}</div>
+                <div id="sparkline-wifi" class="sparkline-container"></div>
             </div>`;
     }
 
     container.innerHTML = cards;
+
+    targets.forEach(target => {
+        const pings = metricsByTarget[target].filter(m => m.metric_type === 'ping_rtt').map(m => m.value).slice(-20);
+        renderSparkline(`sparkline-${target.replace(/\./g, '-')}`, pings, '#38BDF8');
+    });
+    if (speedMetrics.length > 0) {
+        renderSparkline('sparkline-speed', speedMetrics.map(m => m.value).slice(-20), '#34D399');
+    }
+    if (wifiMetrics.length > 0) {
+        renderSparkline('sparkline-wifi', wifiMetrics.map(m => m.value).slice(-20), '#A78BFA');
+    }
 }
 
-// ==================== Stats Row ====================
 function updateStats() {
     const allPings = [], allLoss = [], allJitter = [], allSpeed = [];
     Object.values(metricsByTarget).forEach(metrics => {
@@ -225,66 +484,71 @@ function updateStats() {
 
     if (allPings.length > 0) {
         setVal('minLatency', Math.min(...allPings).toFixed(1), 'ms');
-        setVal('maxLatency', Math.max(...allPings).toFixed(1), 'ms');
         setVal('avgLatency', (allPings.reduce((a, b) => a + b, 0) / allPings.length).toFixed(1), 'ms');
+        setVal('maxLatency', Math.max(...allPings).toFixed(1), 'ms');
     }
-    if (allLoss.length > 0) {
-        setVal('packetLoss', (allLoss.reduce((a, b) => a + b, 0) / allLoss.length).toFixed(2), '%');
-    }
-    if (allJitter.length > 0) {
-        setVal('avgJitter', (allJitter.reduce((a, b) => a + b, 0) / allJitter.length).toFixed(1), 'ms');
-    }
-    if (allSpeed.length > 0) {
-        setVal('avgSpeed', (allSpeed.reduce((a, b) => a + b, 0) / allSpeed.length).toFixed(1), 'Mbps');
-    }
+    if (allLoss.length > 0) setVal('packetLoss', (allLoss.reduce((a, b) => a + b, 0) / allLoss.length).toFixed(2), '%');
+    if (allJitter.length > 0) setVal('avgJitter', (allJitter.reduce((a, b) => a + b, 0) / allJitter.length).toFixed(1), 'ms');
+    if (allSpeed.length > 0) setVal('avgSpeed', (allSpeed.reduce((a, b) => a + b, 0) / allSpeed.length).toFixed(1), 'Mbps');
 }
 
-// ==================== Session Management ====================
+// ==================== Navigation & Sessions ====================
+function setupTabs() {
+    document.querySelectorAll('.nav-item').forEach(item => {
+        item.addEventListener('click', (e) => {
+            e.preventDefault();
+            document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+            document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+            item.classList.add('active');
+            document.getElementById('tab-' + item.dataset.tab).classList.add('active');
+            const breadcrumb = document.getElementById('breadcrumbPage');
+            if (breadcrumb) breadcrumb.textContent = item.querySelector('.nav-text').textContent;
+            onTabSwitch(item.dataset.tab);
+        });
+    });
+}
+
+function setupMobileMenu() {
+    const toggle = document.getElementById('menuToggle');
+    const sidebar = document.getElementById('sidebar');
+    const overlay = document.getElementById('sidebarOverlay');
+    if (toggle) toggle.onclick = () => { sidebar.classList.toggle('open'); overlay.classList.toggle('active'); };
+    if (overlay) overlay.onclick = () => { sidebar.classList.remove('open'); overlay.classList.remove('active'); };
+}
+
+function onTabSwitch(tabName) {
+    if (!currentSessionId && tabName !== 'history') return;
+    if (tabName === 'quality') loadQualityScores();
+    if (tabName === 'incidents') loadIncidents();
+    if (tabName === 'analytics') loadAnalytics();
+    if (tabName === 'history') loadHistory();
+}
+
 async function loadSession() {
     try {
         const resp = await fetch('/api/sessions');
         const sessions = await resp.json();
-
-        if (sessions.length > 0) {
-            const latest = sessions[0];
-            if (latest.status === 'RUNNING') {
-                currentSessionId = latest.id;
-                document.getElementById('sessionName').textContent = latest.name;
-                document.getElementById('sessionBadge').textContent = 'RUNNING';
-                document.getElementById('sessionBadge').classList.add('running');
-                document.getElementById('startBtn').disabled = true;
-                document.getElementById('stopBtn').disabled = false;
-                await loadMetrics();
-                return;
-            }
+        if (sessions.length > 0 && sessions[0].status === 'RUNNING') {
+            currentSessionId = sessions[0].id;
+            document.getElementById('sessionName').textContent = sessions[0].name;
+            document.getElementById('sessionBadge').textContent = 'RUNNING';
+            document.getElementById('sessionBadge').classList.add('running');
+            document.getElementById('startBtn').disabled = true;
+            document.getElementById('stopBtn').disabled = false;
+            await loadMetrics();
+        } else {
+            loadHistory();
         }
-        document.getElementById('sessionBadge').textContent = 'STOPPED';
-        document.getElementById('sessionBadge').classList.remove('running');
-        loadHistory();
-    } catch (e) {
-        console.error('Error loading session:', e);
-    }
+    } catch (e) { console.error(e); }
 }
 
 async function startNewSession() {
     try {
-        const resp = await fetch('/api/sessions', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({})
-        });
+        const resp = await fetch('/api/sessions', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({}) });
         const session = await resp.json();
         currentSessionId = session.id;
-        document.getElementById('sessionName').textContent = session.name;
-        document.getElementById('sessionBadge').textContent = 'RUNNING';
-        document.getElementById('sessionBadge').classList.add('running');
-        document.getElementById('startBtn').disabled = true;
-        document.getElementById('stopBtn').disabled = false;
-        metricsByTarget = {};
-        await loadMetrics();
-    } catch (e) {
-        console.error('Error starting session:', e);
-    }
+        location.reload(); // Refresh to clean state
+    } catch (e) { console.error(e); }
 }
 
 async function stopSession() {
@@ -295,9 +559,7 @@ async function stopSession() {
         document.getElementById('stopBtn').disabled = true;
         document.getElementById('sessionBadge').textContent = 'STOPPED';
         document.getElementById('sessionBadge').classList.remove('running');
-    } catch (e) {
-        console.error('Error stopping session:', e);
-    }
+    } catch (e) { console.error(e); }
 }
 
 async function loadMetrics() {
@@ -307,86 +569,54 @@ async function loadMetrics() {
         const metrics = await resp.json();
         metricsByTarget = {};
         metrics.forEach(m => {
-            const key = m.target;
-            if (!metricsByTarget[key]) metricsByTarget[key] = [];
-            metricsByTarget[key].push(m);
+            if (!metricsByTarget[m.target]) metricsByTarget[m.target] = [];
+            metricsByTarget[m.target].push(m);
         });
-        // Keep last 100 per target
         Object.keys(metricsByTarget).forEach(k => {
             if (metricsByTarget[k].length > 100) metricsByTarget[k] = metricsByTarget[k].slice(-100);
         });
-        updateChart();
-        updateStatusCards();
-        updateStats();
-    } catch (e) {
-        console.error('Error loading metrics:', e);
-    }
+        updateDashboard();
+    } catch (e) { console.error(e); }
 }
 
-// ==================== Event Listeners ====================
+function setTimeRange(chartKey, range) {
+    console.log(`Setting time range for ${chartKey} to ${range}`);
+    // In a real implementation, this would trigger an API call or filter the local buffer
+    // For now, we'll just log it. Live updates already show the last 100 points.
+    // Full implementation of 'Last Hour' and 'All Data' would require Phase 4/5 API support.
+}
+
+function updateDashboard() {
+    updateAllCharts();
+    updateStatusCards();
+    updateHealthGauges();
+    updateUtilizationGauge();
+    updateStats();
+}
+
 function setupEventListeners() {
-    document.getElementById('startBtn').addEventListener('click', async () => {
-        await startNewSession();
-    });
-    document.getElementById('stopBtn').addEventListener('click', async () => {
-        await stopSession();
-    });
-    document.getElementById('reportBtn').addEventListener('click', () => {
-        if (currentSessionId) {
-            window.open(`/api/sessions/${currentSessionId}/report`, '_blank');
-        }
-    });
+    document.getElementById('startBtn').onclick = startNewSession;
+    document.getElementById('stopBtn').onclick = stopSession;
+    document.getElementById('reportBtn').onclick = () => { if (currentSessionId) window.open(`/api/sessions/${currentSessionId}/report`, '_blank'); };
 }
 
-// ==================== WebSocket ====================
 function connectWebSocket() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws/live`;
-    websocket = new WebSocket(wsUrl);
-
+    websocket = new WebSocket(`${protocol}//${window.location.host}/ws/live`);
     websocket.onmessage = (event) => {
         const data = JSON.parse(event.data);
-
         if (data.type === 'metrics_update' && data.session_id === currentSessionId) {
-            data.metrics.forEach(metric => {
-                const key = metric.target;
-                if (!metricsByTarget[key]) metricsByTarget[key] = [];
-                metricsByTarget[key].push(metric);
+            data.metrics.forEach(m => {
+                if (!metricsByTarget[m.target]) metricsByTarget[m.target] = [];
+                metricsByTarget[m.target].push(m);
+                if (metricsByTarget[m.target].length > 100) metricsByTarget[m.target].shift();
             });
-            Object.keys(metricsByTarget).forEach(k => {
-                if (metricsByTarget[k].length > 100) metricsByTarget[k] = metricsByTarget[k].slice(-100);
-            });
-            updateChart();
-            updateStatusCards();
-            updateStats();
-        }
-
-        if (data.type === 'incident') {
+            updateDashboard();
+        } else if (data.type === 'incident') {
             showIncidentBanner(data.incident);
         }
     };
-
-    websocket.onclose = () => {
-        setTimeout(connectWebSocket, 5000);
-    };
-}
-
-// ==================== Incident Banner ====================
-function showIncidentBanner(incident) {
-    const banner = document.getElementById('incidentBanner');
-    const icon = document.getElementById('incidentIcon');
-    const msg = document.getElementById('incidentMessage');
-
-    const icons = { CRITICAL: '🔴', WARNING: '🟡', INFO: 'ℹ️' };
-    icon.textContent = icons[incident.severity] || '⚠️';
-    msg.textContent = `${incident.type}: ${incident.description}`;
-
-    banner.classList.add('card-incident');
-    banner.style.display = 'block';
-    setTimeout(() => { 
-        banner.style.display = 'none'; 
-        banner.classList.remove('card-incident');
-    }, 30000);
+    websocket.onclose = () => setTimeout(connectWebSocket, 5000);
 }
 
 // ==================== Quality Scores ====================
@@ -395,21 +625,16 @@ async function loadQualityScores() {
     try {
         const resp = await fetch(`/api/sessions/${currentSessionId}/scores`);
         const data = await resp.json();
-        const scores = data.scores;
         const grid = document.getElementById('gradesGrid');
-
-        grid.innerHTML = Object.entries(scores).map(([key, result]) => {
+        grid.innerHTML = Object.entries(data.scores).map(([key, result]) => {
             const grade = result.grade || 'N/A';
-            return `
-                <div class="grade-card" onclick="showScoreDetails('${key}')">
-                    <div class="grade-label">${result.category || key}</div>
-                    <div class="grade-badge grade-${grade}">${grade}</div>
-                    <div class="grade-explanation">${result.explanation || ''}</div>
-                </div>`;
+            return `<div class="grade-card" onclick="showScoreDetails('${key}')">
+                <div class="grade-label">${result.category || key}</div>
+                <div class="grade-badge grade-${grade}">${grade}</div>
+                <div class="grade-explanation">${result.explanation || ''}</div>
+            </div>`;
         }).join('');
-    } catch (e) {
-        console.error('Error loading scores:', e);
-    }
+    } catch (e) { console.error(e); }
 }
 
 async function showScoreDetails(category) {
@@ -417,26 +642,19 @@ async function showScoreDetails(category) {
     try {
         const resp = await fetch(`/api/sessions/${currentSessionId}/grade/${category}`);
         const data = await resp.json();
-        const result = data.result;
         const container = document.getElementById('scoreDetails');
-
-        if (result.scores) {
+        if (data.result.scores) {
             let html = '';
-            Object.entries(result.scores).forEach(([metric, grade]) => {
-                const explanation = result.explanations ? result.explanations[metric] : '';
-                html += `
-                    <div class="score-metric">
-                        <span class="score-metric-label">${metric}</span>
-                        <span class="score-metric-value" style="color:${gradeColor(grade)}">${grade || 'N/A'} ${explanation}</span>
-                    </div>`;
+            Object.entries(data.result.scores).forEach(([metric, grade]) => {
+                const explanation = data.result.explanations ? data.result.explanations[metric] : '';
+                html += `<div class="score-metric">
+                    <span class="score-metric-label">${metric}</span>
+                    <span class="score-metric-value" style="color:${gradeColor(grade)}">${grade || 'N/A'} ${explanation}</span>
+                </div>`;
             });
             container.innerHTML = html;
-        } else {
-            container.innerHTML = '<p class="placeholder-text">No data available</p>';
-        }
-    } catch (e) {
-        console.error('Error loading grade details:', e);
-    }
+        } else { container.innerHTML = '<p class="placeholder-text">No data available</p>'; }
+    } catch (e) { console.error(e); }
 }
 
 function gradeColor(grade) {
@@ -450,30 +668,16 @@ async function loadIncidents() {
     try {
         const resp = await fetch(`/api/sessions/${currentSessionId}/incidents`);
         const data = await resp.json();
-        const incidents = data.incidents;
         const list = document.getElementById('incidentsList');
-        const count = document.getElementById('incidentCount');
-
-        count.textContent = incidents.length;
-
-        if (incidents.length === 0) {
-            list.innerHTML = '<p class="placeholder-text">No incidents detected</p>';
-            return;
-        }
-
+        document.getElementById('incidentCount').textContent = data.incidents.length;
+        if (data.incidents.length === 0) { list.innerHTML = '<p class="placeholder-text">No incidents detected</p>'; return; }
         const severityColors = { CRITICAL: '#f44336', WARNING: '#ff9800', INFO: '#2196f3' };
-        list.innerHTML = incidents.map(inc => `
-            <div class="incident-item">
-                <div>
-                    <span style="color:${severityColors[inc.severity] || '#888'};font-weight:600">${inc.severity}</span>
-                    <strong>${inc.type}</strong>
-                </div>
-                <div style="color:#888;font-size:13px">${inc.description}</div>
-                <div style="color:#555;font-size:11px">${inc.timestamp || ''}</div>
-            </div>`).join('');
-    } catch (e) {
-        console.error('Error loading incidents:', e);
-    }
+        list.innerHTML = data.incidents.map(inc => `<div class="incident-item">
+            <div><span style="color:${severityColors[inc.severity] || '#888'};font-weight:600">${inc.severity}</span> <strong>${inc.type}</strong></div>
+            <div style="color:#888;font-size:13px">${inc.description}</div>
+            <div style="color:#555;font-size:11px">${inc.timestamp || ''}</div>
+        </div>`).join('');
+    } catch (e) { console.error(e); }
 }
 
 // ==================== Analytics ====================
@@ -486,85 +690,44 @@ async function loadAnalytics() {
             fetch(`/api/sessions/${currentSessionId}/analytics/anomalies`),
             fetch(`/api/sessions/${currentSessionId}/analytics/correlations`),
         ]);
-
         const statsData = await statsResp.json();
         const patternsData = await patternsResp.json();
         const anomaliesData = await anomaliesResp.json();
         const corrsData = await corrsResp.json();
-
         renderStatsTable(statsData.statistics);
         renderPatterns(patternsData.patterns);
         renderAnomalies(anomaliesData.anomalies);
         renderCorrelations(corrsData.correlations);
-    } catch (e) {
-        console.error('Error loading analytics:', e);
-    }
+    } catch (e) { console.error(e); }
 }
 
 function renderStatsTable(statistics) {
     const container = document.getElementById('statsTable');
-    if (!statistics || Object.keys(statistics).length === 0) {
-        container.innerHTML = '<p class="placeholder-text">Not enough data</p>';
-        return;
-    }
-
-    let html = '<table style="width:100%;border-collapse:collapse;font-size:13px">';
-    html += '<tr style="border-bottom:1px solid #2a2a4a"><th style="text-align:left;padding:8px;color:#888">Metric</th><th style="text-align:right;padding:8px;color:#888">Mean</th><th style="text-align:right;padding:8px;color:#888">Median</th><th style="text-align:right;padding:8px;color:#888">Std</th><th style="text-align:right;padding:8px;color:#888">Min</th><th style="text-align:right;padding:8px;color:#888">Max</th><th style="text-align:right;padding:8px;color:#888">P95</th></tr>';
-
+    if (!statistics || Object.keys(statistics).length === 0) { container.innerHTML = '<p class="placeholder-text">Not enough data</p>'; return; }
+    let html = '<table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="border-bottom:1px solid #2a2a4a"><th style="text-align:left;padding:8px;color:#888">Metric</th><th style="text-align:right;padding:8px;color:#888">Mean</th><th style="text-align:right;padding:8px;color:#888">Median</th><th style="text-align:right;padding:8px;color:#888">Std</th><th style="text-align:right;padding:8px;color:#888">Min</th><th style="text-align:right;padding:8px;color:#888">Max</th><th style="text-align:right;padding:8px;color:#888">P95</th></tr>';
     Object.entries(statistics).forEach(([type, stats]) => {
         if (!stats.mean) return;
-        html += `<tr style="border-bottom:1px solid #1a1a3a">
-            <td style="padding:8px">${type}</td>
-            <td style="text-align:right;padding:8px">${stats.mean}</td>
-            <td style="text-align:right;padding:8px">${stats.median}</td>
-            <td style="text-align:right;padding:8px">${stats.std}</td>
-            <td style="text-align:right;padding:8px">${stats.min}</td>
-            <td style="text-align:right;padding:8px">${stats.max}</td>
-            <td style="text-align:right;padding:8px">${stats.p95}</td>
-        </tr>`;
+        html += `<tr style="border-bottom:1px solid #1a1a3a"><td style="padding:8px">${type}</td><td style="text-align:right;padding:8px">${stats.mean}</td><td style="text-align:right;padding:8px">${stats.median}</td><td style="text-align:right;padding:8px">${stats.std}</td><td style="text-align:right;padding:8px">${stats.min}</td><td style="text-align:right;padding:8px">${stats.max}</td><td style="text-align:right;padding:8px">${stats.p95}</td></tr>`;
     });
-
-    html += '</table>';
-    container.innerHTML = html;
+    container.innerHTML = html + '</table>';
 }
 
 function renderPatterns(patterns) {
     const container = document.getElementById('patternsList');
-    if (!patterns || patterns.length === 0) {
-        container.innerHTML = '<p class="placeholder-text">No patterns detected</p>';
-        return;
-    }
-    container.innerHTML = patterns.map(p => `
-        <div class="finding-item pattern">
-            <div class="finding-title">${p.type} in ${p.metric_type}</div>
-            <div class="finding-desc">${p.description}</div>
-        </div>`).join('');
+    if (!patterns || patterns.length === 0) { container.innerHTML = '<p class="placeholder-text">No patterns detected</p>'; return; }
+    container.innerHTML = patterns.map(p => `<div class="finding-item pattern"><div class="finding-title">${p.type} in ${p.metric_type}</div><div class="finding-desc">${p.description}</div></div>`).join('');
 }
 
 function renderAnomalies(anomalies) {
     const container = document.getElementById('anomaliesList');
-    if (!anomalies || anomalies.length === 0) {
-        container.innerHTML = '<p class="placeholder-text">No anomalies detected</p>';
-        return;
-    }
-    container.innerHTML = anomalies.map(a => `
-        <div class="finding-item anomaly">
-            <div class="finding-title">${a.metric_type}: ${a.value} (z=${a.z_score})</div>
-            <div class="finding-desc">Expected range: ${a.expected_range} | ${a.timestamp}</div>
-        </div>`).join('');
+    if (!anomalies || anomalies.length === 0) { container.innerHTML = '<p class="placeholder-text">No anomalies detected</p>'; return; }
+    container.innerHTML = anomalies.map(a => `<div class="finding-item anomaly"><div class="finding-title">${a.metric_type}: ${a.value} (z=${a.z_score})</div><div class="finding-desc">Expected range: ${a.expected_range} | ${a.timestamp}</div></div>`).join('');
 }
 
 function renderCorrelations(correlations) {
     const container = document.getElementById('correlationsList');
-    if (!correlations || correlations.length === 0) {
-        container.innerHTML = '<p class="placeholder-text">No significant correlations found</p>';
-        return;
-    }
-    container.innerHTML = correlations.map(c => `
-        <div class="finding-item correlation">
-            <div class="finding-title">${c.metric_a} <-> ${c.metric_b} (${c.correlation})</div>
-            <div class="finding-desc">${c.description}</div>
-        </div>`).join('');
+    if (!correlations || correlations.length === 0) { container.innerHTML = '<p class="placeholder-text">No significant correlations found</p>'; return; }
+    container.innerHTML = correlations.map(c => `<div class="finding-item correlation"><div class="finding-title">${c.metric_a} <-> ${c.metric_b} (${c.correlation})</div><div class="finding-desc">${c.description}</div></div>`).join('');
 }
 
 // ==================== History ====================
@@ -573,23 +736,9 @@ async function loadHistory() {
         const resp = await fetch('/api/sessions');
         const sessions = await resp.json();
         const container = document.getElementById('sessionsList');
-
-        if (sessions.length === 0) {
-            container.innerHTML = '<p class="placeholder-text">No sessions yet</p>';
-            return;
-        }
-
-        container.innerHTML = sessions.map(s => `
-            <div class="session-item" onclick="viewSession(${s.id})">
-                <div>
-                    <div class="session-item-name">${s.name}</div>
-                    <div class="session-item-time">${s.started_at}${s.ended_at ? ' -> ' + s.ended_at : ''}</div>
-                </div>
-                <span class="session-item-status ${s.status}">${s.status}</span>
-            </div>`).join('');
-    } catch (e) {
-        console.error('Error loading history:', e);
-    }
+        if (sessions.length === 0) { container.innerHTML = '<p class="placeholder-text">No sessions yet</p>'; return; }
+        container.innerHTML = sessions.map(s => `<div class="session-item" onclick="viewSession(${s.id})"><div><div class="session-item-name">${s.name}</div><div class="session-item-time">${s.started_at}${s.ended_at ? ' -> ' + s.ended_at : ''}</div></div><span class="session-item-status ${s.status}">${s.status}</span></div>`).join('');
+    } catch (e) { console.error(e); }
 }
 
 async function viewSession(sessionId) {
@@ -597,18 +746,20 @@ async function viewSession(sessionId) {
     metricsByTarget = {};
     await loadMetrics();
     onTabSwitch('overview');
-
-    // Switch to overview tab in UI
     document.querySelectorAll('.nav-item').forEach(t => t.classList.remove('active'));
     document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
-    const overviewNav = document.querySelector('[data-tab="overview"]');
-    overviewNav.classList.add('active');
+    document.querySelector('[data-tab="overview"]').classList.add('active');
     document.getElementById('tab-overview').classList.add('active');
-    
-    // Update breadcrumb
     const breadcrumb = document.getElementById('breadcrumbPage');
     if (breadcrumb) breadcrumb.textContent = 'Overview';
 }
 
-// ==================== Tab Content Loading ====================
-// Tab content is now loaded via onTabSwitch called from setupTabs
+function showIncidentBanner(incident) {
+    const banner = document.getElementById('incidentBanner');
+    const icons = { CRITICAL: '🔴', WARNING: '🟡', INFO: 'ℹ️' };
+    document.getElementById('incidentIcon').textContent = icons[incident.severity] || '⚠️';
+    document.getElementById('incidentMessage').textContent = `${incident.type}: ${incident.description}`;
+    banner.classList.add('card-incident');
+    banner.style.display = 'block';
+    setTimeout(() => { banner.style.display = 'none'; banner.classList.remove('card-incident'); }, 30000);
+}

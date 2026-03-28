@@ -193,10 +193,13 @@
                             <div class="card-header">
                                 <div>
                                     <h2>Ping Latency</h2>
-                                    <p class="card-subtitle">Real-time latency across all targets</p>
+                                    <p class="card-subtitle">Real-time round-trip time (RTT) to major targets</p>
                                 </div>
-                                <div class="chart-controls">
-                                    <select id="chartTimeRange" class="select-sm">
+                                <div class="header-controls">
+                                    <span class="live-indicator">
+                                        <span class="pulse-dot-small"></span> Live
+                                    </span>
+                                    <select class="select-sm" onchange="setTimeRange('ping', this.value)">
                                         <option value="live">Live</option>
                                         <option value="1h">Last Hour</option>
                                         <option value="all">All Data</option>
@@ -206,91 +209,175 @@
                             <div class="chart-container">
                                 <canvas id="pingChart"></canvas>
                             </div>
+                            <p class="chart-hint">Hover to inspect values · Click legend to toggle series</p>
                         </div>
 
-                        <!-- New charts -->
+                        <!-- Download Speed -->
                         <div class="card chart-card">
                             <div class="card-header">
                                 <div>
                                     <h2>Download Speed</h2>
                                     <p class="card-subtitle">CDN micro-tests and Ookla full speed tests</p>
                                 </div>
+                                <div class="header-controls">
+                                    <span class="live-indicator">
+                                        <span class="pulse-dot-small"></span> Live
+                                    </span>
+                                    <select class="select-sm" onchange="setTimeRange('downloadSpeed', this.value)">
+                                        <option value="live">Live</option>
+                                        <option value="1h">Last Hour</option>
+                                        <option value="all">All Data</option>
+                                    </select>
+                                </div>
                             </div>
                             <div class="chart-container" style="height:280px">
                                 <canvas id="downloadSpeedChart"></canvas>
                             </div>
+                            <p class="chart-hint">Hover to inspect values · Click legend to toggle series</p>
                         </div>
 
+                        <!-- Packet Loss -->
                         <div class="card chart-card">
                             <div class="card-header">
                                 <div>
                                     <h2>Packet Loss</h2>
                                     <p class="card-subtitle">Percentage of dropped packets over time</p>
                                 </div>
+                                <div class="header-controls">
+                                    <span class="live-indicator">
+                                        <span class="pulse-dot-small"></span> Live
+                                    </span>
+                                    <select class="select-sm" onchange="setTimeRange('packetLoss', this.value)">
+                                        <option value="live">Live</option>
+                                        <option value="1h">Last Hour</option>
+                                        <option value="all">All Data</option>
+                                    </select>
+                                </div>
                             </div>
                             <div class="chart-container" style="height:240px">
                                 <canvas id="packetLossChart"></canvas>
                             </div>
+                            <p class="chart-hint">Hover to inspect values · Click legend to toggle series</p>
                         </div>
 
+                        <!-- Jitter -->
                         <div class="card chart-card">
                             <div class="card-header">
                                 <div>
                                     <h2>Jitter</h2>
                                     <p class="card-subtitle">Latency variance across targets</p>
                                 </div>
+                                <div class="header-controls">
+                                    <span class="live-indicator">
+                                        <span class="pulse-dot-small"></span> Live
+                                    </span>
+                                    <select class="select-sm" onchange="setTimeRange('jitter', this.value)">
+                                        <option value="live">Live</option>
+                                        <option value="1h">Last Hour</option>
+                                        <option value="all">All Data</option>
+                                    </select>
+                                </div>
                             </div>
                             <div class="chart-container" style="height:240px">
                                 <canvas id="jitterChart"></canvas>
                             </div>
+                            <p class="chart-hint">Hover to inspect values · Click legend to toggle series</p>
                         </div>
 
+                        <!-- Upload Speed -->
                         <div class="card chart-card">
                             <div class="card-header">
                                 <div>
                                     <h2>Upload Speed</h2>
                                     <p class="card-subtitle">Ookla upload speed measurements</p>
                                 </div>
+                                <div class="header-controls">
+                                    <span class="live-indicator">
+                                        <span class="pulse-dot-small"></span> Live
+                                    </span>
+                                    <select class="select-sm" onchange="setTimeRange('uploadSpeed', this.value)">
+                                        <option value="live">Live</option>
+                                        <option value="1h">Last Hour</option>
+                                        <option value="all">All Data</option>
+                                    </select>
+                                </div>
                             </div>
                             <div class="chart-container" style="height:240px">
                                 <canvas id="uploadSpeedChart"></canvas>
                             </div>
+                            <p class="chart-hint">Hover to inspect values · Click legend to toggle series</p>
                         </div>
 
+                        <!-- Bufferbloat -->
                         <div class="card chart-card">
                             <div class="card-header">
                                 <div>
                                     <h2>Bufferbloat</h2>
                                     <p class="card-subtitle">Latency increase under load vs idle</p>
                                 </div>
+                                <div class="header-controls">
+                                    <span class="live-indicator">
+                                        <span class="pulse-dot-small"></span> Live
+                                    </span>
+                                    <select class="select-sm" onchange="setTimeRange('bufferbloat', this.value)">
+                                        <option value="live">Live</option>
+                                        <option value="1h">Last Hour</option>
+                                        <option value="all">All Data</option>
+                                    </select>
+                                </div>
                             </div>
                             <div class="chart-container" style="height:240px">
                                 <canvas id="bufferbloatChart"></canvas>
                             </div>
+                            <p class="chart-hint">Hover to inspect values · Click legend to toggle series</p>
                         </div>
 
+                        <!-- DNS Resolution -->
                         <div class="card chart-card">
                             <div class="card-header">
                                 <div>
-                                    <h2>DNS Resolution Time</h2>
+                                    <h2>DNS Resolution</h2>
                                     <p class="card-subtitle">Response time per DNS resolver</p>
+                                </div>
+                                <div class="header-controls">
+                                    <span class="live-indicator">
+                                        <span class="pulse-dot-small"></span> Live
+                                    </span>
+                                    <select class="select-sm" onchange="setTimeRange('dns', this.value)">
+                                        <option value="live">Live</option>
+                                        <option value="1h">Last Hour</option>
+                                        <option value="all">All Data</option>
+                                    </select>
                                 </div>
                             </div>
                             <div class="chart-container" style="height:220px">
                                 <canvas id="dnsChart"></canvas>
                             </div>
+                            <p class="chart-hint">Hover to inspect values · Click legend to toggle series</p>
                         </div>
 
+                        <!-- WiFi Signal -->
                         <div class="card chart-card">
                             <div class="card-header">
                                 <div>
-                                    <h2>WiFi Signal Strength</h2>
+                                    <h2>WiFi Signal</h2>
                                     <p class="card-subtitle">RSSI with quality zone indicators</p>
+                                </div>
+                                <div class="header-controls">
+                                    <span class="live-indicator">
+                                        <span class="pulse-dot-small"></span> Live
+                                    </span>
+                                    <select class="select-sm" onchange="setTimeRange('wifiSignal', this.value)">
+                                        <option value="live">Live</option>
+                                        <option value="1h">Last Hour</option>
+                                        <option value="all">All Data</option>
+                                    </select>
                                 </div>
                             </div>
                             <div class="chart-container" style="height:220px">
                                 <canvas id="wifiSignalChart"></canvas>
                             </div>
+                            <p class="chart-hint">Hover to inspect values · Click legend to toggle series</p>
                         </div>
                         
                         <!-- Plan Utilization Gauge -->
@@ -305,8 +392,8 @@
                                 <svg viewBox="0 0 200 120" class="utilization-gauge">
                                     <path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="var(--bg-card-elevated)" stroke-width="16" stroke-linecap="round"/>
                                     <path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="var(--accent-secondary)" stroke-width="16" stroke-linecap="round" stroke-dasharray="251" stroke-dashoffset="251" id="utilizationArc"/>
-                                    <text x="100" y="80" text-anchor="middle" class="gauge-value" id="utilizationValue">--</text>
-                                    <text x="100" y="105" text-anchor="middle" class="gauge-label" id="utilizationLabel">-- of -- Mbps</text>
+                                    <text x="100" y="80" text-anchor="middle" class="gauge-value" id="utilizationValue" fill="var(--text-primary)" font-weight="bold" font-size="24">--</text>
+                                    <text x="100" y="105" text-anchor="middle" class="gauge-label" id="utilizationLabel" fill="var(--text-secondary)" font-size="12">-- of -- Mbps</text>
                                 </svg>
                             </div>
                         </div>
