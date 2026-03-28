@@ -4,7 +4,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 import json
 from datetime import datetime
 
@@ -331,6 +331,58 @@ def compare_two_sessions(session_a: int, session_b: int):
             raise HTTPException(status_code=404, detail=f"Session {session_b} not found or empty")
         comparison = compare_sessions(metrics_a, metrics_b)
         return {"session_a": session_a, "session_b": session_b, "comparison": comparison}
+    finally:
+        conn.close()
+
+
+def get_session_metrics_as_dicts(session_id: int) -> List[Dict[str, Any]]:
+    """Helper to get session metrics as a list of dicts."""
+    conn = get_connection()
+    try:
+        return get_session_metrics(conn, session_id)
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/{session_id}/analytics/peak-hours")
+async def get_peak_hours(session_id: int):
+    from analysis.analytics import detect_peak_hours
+    metrics = get_session_metrics_as_dicts(session_id)
+    return detect_peak_hours(metrics)
+
+
+@app.get("/api/sessions/{session_id}/analytics/prediction")
+async def get_prediction(session_id: int):
+    from analysis.analytics import predict_next_hour
+    metrics = get_session_metrics_as_dicts(session_id)
+    return predict_next_hour(metrics)
+
+
+@app.get("/api/sessions/{session_id}/analytics/health-score")
+async def get_health_score(session_id: int):
+    from analysis.modeler import NetworkHealthModeler
+    metrics = get_session_metrics_as_dicts(session_id)
+    modeler = NetworkHealthModeler()
+    return modeler.compute_health_score(metrics)
+
+
+@app.get("/api/sessions/{session_id}/analytics/trend")
+async def get_trend(session_id: int):
+    from analysis.modeler import NetworkHealthModeler
+    metrics = get_session_metrics_as_dicts(session_id)
+    modeler = NetworkHealthModeler()
+    return modeler.trend_analysis(metrics)
+
+
+@app.get("/api/sessions/{session_id}/forensic-timeline")
+async def get_forensic_timeline(session_id: int):
+    from analysis.analytics import build_forensic_timeline
+    from storage.models import get_incidents
+    metrics = get_session_metrics_as_dicts(session_id)
+    conn = get_connection()
+    try:
+        incidents = get_incidents(conn, session_id)
+        return {"timeline": build_forensic_timeline(metrics, incidents)}
     finally:
         conn.close()
 
