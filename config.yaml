@@ -3,6 +3,7 @@
 monitoring:
   ping_interval_seconds: 30
   cdn_speed_test_interval_minutes: 5
+  speed_test_pool_interval_minutes: 2
   ookla_speed_test_interval_minutes: 15
   dns_check_interval_minutes: 5
   traceroute_interval_minutes: 15
@@ -20,6 +21,16 @@ targets:
   cdn_speed_hosts:
     - "speed.cloudflare.com"
     - "releases.ubuntu.com"
+  speed_test_pool:
+    - name: "Cloudflare (US-East)"
+      download_url: "speed.cloudflare.com"
+      upload_url: "speed.cloudflare.com"
+    - name: "Hetzner (Germany)"
+      download_url: "https://nbg1-speed.hetzner.com/100MB.bin"
+    - name: "OVH (France)"
+      download_url: "https://proof.ovh.net/files/100Mb.dat"
+  ookla_server_rotation: true
+  ookla_server_count: 5
   dns_servers:
     - name: "ISP Default"
       host: "auto"

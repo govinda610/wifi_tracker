@@ -193,13 +193,41 @@ def get_session_quality_scores(session_id: int):
 
 
 @app.get("/api/sessions/{session_id}/incidents")
-def get_session_incidents(session_id: int):
+def get_session_incidents(session_id: int, limit: int = 100):
     """Get detected incidents for a session."""
+    from storage.models import get_incidents
     conn = get_connection()
     try:
-        metrics = get_session_metrics(conn, session_id)
-        incidents = detect_incidents(metrics)
+        incidents = get_incidents(conn, session_id, limit)
         return {"session_id": session_id, "incidents": incidents}
+    finally:
+        conn.close()
+
+
+@app.get("/api/sessions/{session_id}/traffic")
+def get_session_traffic(session_id: int, limit: int = 200):
+    """Get traffic samples for a session."""
+    conn = get_connection()
+    try:
+        cursor = conn.execute(
+            "SELECT * FROM traffic_samples WHERE session_id = ? ORDER BY timestamp DESC LIMIT ?",
+            (session_id, limit)
+        )
+        samples = [dict(row) for row in cursor.fetchall()]
+        return {"session_id": session_id, "traffic_samples": samples}
+    finally:
+        conn.close()
+
+
+@app.get("/api/devices")
+def get_devices(active_only: bool = True):
+    """Get all discovered devices."""
+    conn = get_connection()
+    try:
+        where = "WHERE is_active = 1" if active_only else ""
+        cursor = conn.execute(f"SELECT * FROM devices {where} ORDER BY last_seen DESC")
+        devices = [dict(row) for row in cursor.fetchall()]
+        return {"devices": devices}
     finally:
         conn.close()
 

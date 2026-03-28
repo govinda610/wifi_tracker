@@ -63,10 +63,9 @@ async def run_incident_detection(conn, session_id: int) -> None:
     alert_manager = AlertManager(alert_config)
 
     metrics = get_session_metrics(conn, session_id)
-    incidents = detect_incidents(metrics)
+    incidents = detect_incidents(metrics, conn=conn, session_id=session_id)
 
     for incident in incidents:
-        incident["timestamp"] = datetime.utcnow().isoformat()
         alert_manager.send_alert(incident)
         # Broadcast incident to dashboard
         await manager.broadcast({
@@ -121,6 +120,117 @@ async def scheduled_traceroute(conn, session_id: int, target: str) -> None:
     await broadcast_latest_metrics(conn, session_id)
 
 
+def check_and_migrate_schema(db_path: str):
+    """Check if database needs schema updates and apply them."""
+    import sqlite3
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+
+    # Get existing tables
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    existing_tables = {row[0] for row in cursor.fetchall()}
+
+    # Migration 1: Add incidents table
+    if 'incidents' not in existing_tables:
+        cursor.execute("""
+            CREATE TABLE incidents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                timestamp TEXT NOT NULL,
+                severity TEXT NOT NULL CHECK(severity IN ('CRITICAL', 'WARNING', 'INFO')),
+                incident_type TEXT NOT NULL,
+                description TEXT,
+                target TEXT,
+                metric_type TEXT,
+                metric_value REAL,
+                threshold_value REAL,
+                duration_seconds REAL,
+                resolved INTEGER DEFAULT 0,
+                resolved_at TEXT,
+                root_cause TEXT,
+                FOREIGN KEY(session_id) REFERENCES sessions(id)
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_incidents_session ON incidents(session_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_incidents_timestamp ON incidents(timestamp)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_incidents_severity ON incidents(severity)")
+
+    # Migration 2: Add devices table
+    if 'devices' not in existing_tables:
+        cursor.execute("""
+            CREATE TABLE devices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                mac_address TEXT UNIQUE NOT NULL,
+                ip_address TEXT,
+                hostname TEXT,
+                vendor TEXT,
+                first_seen TEXT NOT NULL,
+                last_seen TEXT NOT NULL,
+                is_active INTEGER DEFAULT 1,
+                device_type TEXT,
+                custom_name TEXT,
+                notes TEXT
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_devices_mac ON devices(mac_address)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_devices_active ON devices(is_active)")
+
+    # Migration 3: Add traffic_samples table
+    if 'traffic_samples' not in existing_tables:
+        cursor.execute("""
+            CREATE TABLE traffic_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                timestamp TEXT NOT NULL,
+                interface TEXT,
+                bytes_sent INTEGER,
+                bytes_recv INTEGER,
+                packets_sent INTEGER,
+                packets_recv INTEGER,
+                bandwidth_up_mbps REAL,
+                bandwidth_down_mbps REAL,
+                top_connections TEXT,
+                FOREIGN KEY(session_id) REFERENCES sessions(id)
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_traffic_timestamp ON traffic_samples(timestamp)")
+
+    # Migration 4: Add reports table
+    if 'reports' not in existing_tables:
+        cursor.execute("""
+            CREATE TABLE reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                generated_at TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                report_type TEXT DEFAULT 'full',
+                summary TEXT,
+                overall_grade TEXT,
+                FOREIGN KEY(session_id) REFERENCES sessions(id)
+            )
+        """)
+
+    # Migration 5: Add columns to sessions table if missing (only if table exists)
+    if 'sessions' not in existing_tables:
+        conn.commit()
+        conn.close()
+        return  # Fresh DB — create_schema() will handle all tables
+    cursor.execute("PRAGMA table_info(sessions)")
+    existing_columns = {row[1] for row in cursor.fetchall()}
+
+    if 'incident_count' not in existing_columns:
+        cursor.execute("ALTER TABLE sessions ADD COLUMN incident_count INTEGER DEFAULT 0")
+    if 'overall_grade' not in existing_columns:
+        cursor.execute("ALTER TABLE sessions ADD COLUMN overall_grade TEXT")
+    if 'avg_download_mbps' not in existing_columns:
+        cursor.execute("ALTER TABLE sessions ADD COLUMN avg_download_mbps REAL")
+    if 'avg_upload_mbps' not in existing_columns:
+        cursor.execute("ALTER TABLE sessions ADD COLUMN avg_upload_mbps REAL")
+
+    conn.commit()
+    conn.close()
+
+
 async def main():
     """Main application entry point."""
     # Load configuration
@@ -128,6 +238,9 @@ async def main():
     print("Configuration loaded from config.yaml")
 
     # Initialize database
+    from storage.models import get_connection, get_db_path
+    db_path = get_db_path()
+    check_and_migrate_schema(db_path)
     conn = get_connection()
     print("Database initialized")
 

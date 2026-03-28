@@ -1,8 +1,9 @@
 """Database schema definitions for WiFi Doctor."""
 
 import sqlite3
+import json
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 def get_db_path() -> str:
@@ -29,7 +30,11 @@ def create_schema(conn: sqlite3.Connection) -> None:
             name TEXT NOT NULL,
             started_at DATETIME NOT NULL,
             ended_at DATETIME,
-            status TEXT DEFAULT 'RUNNING'
+            status TEXT DEFAULT 'RUNNING',
+            incident_count INTEGER DEFAULT 0,
+            overall_grade TEXT,
+            avg_download_mbps REAL,
+            avg_upload_mbps REAL
         )
     """)
 
@@ -46,11 +51,87 @@ def create_schema(conn: sqlite3.Connection) -> None:
         )
     """)
 
-    # Index for performance
+    # Incidents table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS incidents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            timestamp TEXT NOT NULL,
+            severity TEXT NOT NULL CHECK(severity IN ('CRITICAL', 'WARNING', 'INFO')),
+            incident_type TEXT NOT NULL,
+            description TEXT,
+            target TEXT,
+            metric_type TEXT,
+            metric_value REAL,
+            threshold_value REAL,
+            duration_seconds REAL,
+            resolved INTEGER DEFAULT 0,
+            resolved_at TEXT,
+            root_cause TEXT,
+            FOREIGN KEY(session_id) REFERENCES sessions(id)
+        )
+    """)
+
+    # Devices table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS devices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            mac_address TEXT UNIQUE NOT NULL,
+            ip_address TEXT,
+            hostname TEXT,
+            vendor TEXT,
+            first_seen TEXT NOT NULL,
+            last_seen TEXT NOT NULL,
+            is_active INTEGER DEFAULT 1,
+            device_type TEXT,
+            custom_name TEXT,
+            notes TEXT
+        )
+    """)
+
+    # Traffic samples table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS traffic_samples (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            timestamp TEXT NOT NULL,
+            interface TEXT,
+            bytes_sent INTEGER,
+            bytes_recv INTEGER,
+            packets_sent INTEGER,
+            packets_recv INTEGER,
+            bandwidth_up_mbps REAL,
+            bandwidth_down_mbps REAL,
+            top_connections TEXT,
+            FOREIGN KEY(session_id) REFERENCES sessions(id)
+        )
+    """)
+
+    # Reports table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            generated_at TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            report_type TEXT DEFAULT 'full',
+            summary TEXT,
+            overall_grade TEXT,
+            FOREIGN KEY(session_id) REFERENCES sessions(id)
+        )
+    """)
+
+    # Indexes for performance
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_metrics_session_time
         ON metrics(session_id, timestamp)
     """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_incidents_session ON incidents(session_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_incidents_timestamp ON incidents(timestamp)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_incidents_severity ON incidents(severity)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_devices_mac ON devices(mac_address)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_devices_active ON devices(is_active)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_traffic_timestamp ON traffic_samples(timestamp)")
 
     conn.commit()
 
@@ -244,3 +325,77 @@ def get_latest_metrics(
                 AND m1.timestamp = m2.max_time
         """)
     return [dict(row) for row in cursor.fetchall()]
+
+
+def store_incident(conn: sqlite3.Connection, session_id: int, incident: dict):
+    """Store a detected incident in the database."""
+    conn.execute("""
+        INSERT INTO incidents (session_id, timestamp, severity, incident_type,
+                              description, target, metric_type, metric_value,
+                              threshold_value, duration_seconds)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        session_id,
+        incident.get('timestamp', datetime.now(timezone.utc).isoformat()),
+        incident['severity'],
+        incident['type'],
+        incident.get('description', ''),
+        incident.get('target'),
+        incident.get('metric_type'),
+        incident.get('metric_value'),
+        incident.get('threshold_value'),
+        incident.get('duration_seconds'),
+    ))
+    conn.commit()
+
+
+def get_incidents(conn: sqlite3.Connection, session_id: int, limit: int = 100) -> list:
+    """Get incidents for a session."""
+    cursor = conn.execute("""
+        SELECT * FROM incidents WHERE session_id = ?
+        ORDER BY timestamp DESC LIMIT ?
+    """, (session_id, limit))
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def store_device(conn: sqlite3.Connection, device: dict):
+    """Insert or update a discovered device."""
+    conn.execute("""
+        INSERT INTO devices (mac_address, ip_address, hostname, vendor, first_seen, last_seen, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, 1)
+        ON CONFLICT(mac_address) DO UPDATE SET
+            ip_address = excluded.ip_address,
+            hostname = excluded.hostname,
+            last_seen = excluded.last_seen,
+            is_active = 1
+    """, (
+        device['mac_address'],
+        device.get('ip_address'),
+        device.get('hostname'),
+        device.get('vendor'),
+        device.get('first_seen', datetime.now(timezone.utc).isoformat()),
+        device.get('last_seen', datetime.now(timezone.utc).isoformat()),
+    ))
+    conn.commit()
+
+
+def store_traffic_sample(conn: sqlite3.Connection, session_id: int, sample: dict):
+    """Store a traffic bandwidth sample."""
+    conn.execute("""
+        INSERT INTO traffic_samples (session_id, timestamp, interface,
+                                     bytes_sent, bytes_recv, packets_sent, packets_recv,
+                                     bandwidth_up_mbps, bandwidth_down_mbps, top_connections)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        session_id,
+        sample.get('timestamp', datetime.now(timezone.utc).isoformat()),
+        sample.get('interface'),
+        sample.get('bytes_sent'),
+        sample.get('bytes_recv'),
+        sample.get('packets_sent'),
+        sample.get('packets_recv'),
+        sample.get('bandwidth_up_mbps'),
+        sample.get('bandwidth_down_mbps'),
+        json.dumps(sample.get('top_connections', [])),
+    ))
+    conn.commit()

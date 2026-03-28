@@ -118,6 +118,8 @@ def detect_incidents(
     metrics: List[Dict[str, Any]],
     thresholds: Optional[Dict[str, Any]] = None,
     plan_mbps: Optional[float] = None,
+    conn: Optional[Any] = None,
+    session_id: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Detect incidents from a list of metrics based on rules.
 
@@ -125,10 +127,13 @@ def detect_incidents(
         metrics: List of metric dicts with 'metric_type', 'target', 'value' keys
         thresholds: Optional custom thresholds
         plan_mbps: Plan speed for speed drop detection
+        conn: Optional SQLite connection to store incidents
+        session_id: Optional session ID
 
     Returns:
         List of detected incidents
     """
+    from storage.models import store_incident
     detected = []
 
     for rule in INCIDENT_RULES:
@@ -140,12 +145,17 @@ def detect_incidents(
         if not relevant_metrics:
             continue
         if rule["check"](relevant_metrics):
-            detected.append({
+            incident = {
                 "type": rule["type"],
                 "severity": rule["severity"],
                 "description": rule["description"],
                 "metric_type": rule_metric_type,
                 "timestamp": datetime.utcnow().isoformat(),
-            })
+            }
+            detected.append(incident)
+            
+            # Store if connection provided
+            if conn and session_id:
+                store_incident(conn, session_id, incident)
 
     return detected
