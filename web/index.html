@@ -103,6 +103,10 @@
                     <svg class="icon"><use href="#icon-chart"/></svg>
                     <span class="nav-text">Analytics</span>
                 </a>
+                <a class="nav-item" data-tab="devices">
+                    <svg class="icon"><use href="#icon-signal"/></svg>
+                    <span class="nav-text">Devices</span>
+                </a>
                 <a class="nav-item" data-tab="history">
                     <svg class="icon"><use href="#icon-clock"/></svg>
                     <span class="nav-text">History</span>
@@ -500,6 +504,26 @@
                         </div>
                         <div id="correlationsList">
                             <p class="placeholder-text">Computing correlations...</p>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Devices Tab -->
+                <section class="tab-pane" id="tab-devices">
+                    <div class="card">
+                        <div class="card-header">
+                            <h2>Network Devices</h2>
+                        </div>
+                        <p class="card-subtitle" style="margin:0 16px 16px">Devices discovered on your local network via ARP scan</p>
+                        <div id="devicesList" class="placeholder-text">Scanning network...</div>
+                    </div>
+                    
+                    <div class="card">
+                        <div class="card-header">
+                            <h2>Bandwidth Usage</h2>
+                        </div>
+                        <div class="chart-container" style="height:240px">
+                            <canvas id="bandwidthChart"></canvas>
                         </div>
                     </div>
                 </section>

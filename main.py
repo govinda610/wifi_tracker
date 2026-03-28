@@ -309,7 +309,7 @@ async def main():
     )
     print(f"Scheduled WiFi info every {wifi_interval}s")
 
-    # Traceroute (every 15 min by default)
+    # Traceroute (every 15 min) by default
     trace_interval = monitoring.get("traceroute_interval_minutes", 15) * 60
     trace_target = targets.get("traceroute_target", "8.8.8.8")
     scheduler.schedule_job(
@@ -318,7 +318,32 @@ async def main():
     )
     print(f"Scheduled traceroute every {trace_interval}s")
 
+    # Device scan (every 5 min)
+    from collector.device_scanner import collect_and_store_devices
+    device_scan_interval = monitoring.get("device_scan_interval_minutes", 5) * 60
+    scheduler.schedule_job(
+        "device_scan",
+        device_scan_interval,
+        collect_and_store_devices,
+        conn, session_id
+    )
+    # Run once at startup so dashboard isn't empty initially
+    asyncio.create_task(collect_and_store_devices(conn, session_id))
+    print(f"Scheduled device scan every {device_scan_interval}s and triggered initial scan")
+
+    # Traffic sample (every 30 seconds)
+    from collector.traffic_monitor import TrafficMonitor, collect_and_store_traffic
+    traffic_monitor = TrafficMonitor()
+    scheduler.schedule_job(
+        "traffic_sample",
+        30,
+        collect_and_store_traffic,
+        conn, session_id, traffic_monitor
+    )
+    print("Scheduled traffic monitoring every 30s")
+
     # Incident detection (every 60s)
+
     scheduler.schedule_job(
         "incident_detection", 60,
         run_incident_detection, conn, session_id,

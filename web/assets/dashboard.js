@@ -98,6 +98,16 @@ const CHART_DEFS = {
         invertedAxis: true,
         yMin: -100,
         yMax: -20
+    },
+    bandwidth: {
+        canvasId: 'bandwidthChart',
+        metricTypes: ['bandwidth_up_mbps', 'bandwidth_down_mbps'],
+        multiTarget: false,
+        yAxisLabel: 'Mbps',
+        dualLine: true,
+        colors: ['#F472B6', '#34D399'],
+        labels: ['Upload (Mbps)', 'Download (Mbps)'],
+        beginAtZero: true
     }
 };
 
@@ -521,7 +531,82 @@ function onTabSwitch(tabName) {
     if (tabName === 'quality') loadQualityScores();
     if (tabName === 'incidents') loadIncidents();
     if (tabName === 'analytics') loadAnalytics();
+    if (tabName === 'devices') {
+        loadDevices();
+        updateBandwidthChart();
+    }
     if (tabName === 'history') loadHistory();
+}
+
+async function loadDevices() {
+    try {
+        const resp = await fetch('/api/devices');
+        const data = await resp.json();
+        renderDeviceList(data.devices);
+    } catch(e) {
+        document.getElementById('devicesList').innerHTML =
+            '<p class="placeholder-text">Device scanning not available (requires scapy + root)</p>';
+    }
+}
+
+function renderDeviceList(devices) {
+    const container = document.getElementById('devicesList');
+    if (!devices || !devices.length) {
+        container.innerHTML = '<p class="placeholder-text">No devices found. Scanning requires scapy and root privileges.</p>';
+        return;
+    }
+    container.innerHTML = `
+        <table class="stats-table">
+            <thead><tr>
+                <th>IP Address</th><th>MAC Address</th><th>Hostname</th>
+                <th>Vendor</th><th>Last Seen</th><th>Status</th>
+            </tr></thead>
+            <tbody>${devices.map(d => `
+                <tr>
+                    <td>${d.ip_address || '--'}</td>
+                    <td><code>${d.mac_address}</code></td>
+                    <td>${d.hostname || '--'}</td>
+                    <td>${d.vendor || 'Unknown'}</td>
+                    <td>${new Date(d.last_seen).toLocaleTimeString()}</td>
+                    <td><span class="session-badge${d.is_active ? '' : ' stopped'}">${d.is_active ? 'Active' : 'Offline'}</span></td>
+                </tr>
+            `).join('')}</tbody>
+        </table>`;
+}
+
+async function updateBandwidthChart() {
+    if (!currentSessionId) return;
+    try {
+        const resp = await fetch(`/api/sessions/${currentSessionId}/traffic`);
+        const data = await resp.json();
+        const samples = data.traffic_samples || [];
+        
+        const chart = charts.bandwidth;
+        if (!chart) return;
+        
+        const labels = samples.map(s => new Date(s.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })).reverse();
+        
+        chart.data.labels = labels;
+        chart.data.datasets = [
+            {
+                label: 'Upload (Mbps)',
+                data: samples.map(s => s.bandwidth_up_mbps).reverse(),
+                borderColor: '#F472B6',
+                borderWidth: 2,
+                tension: 0.3,
+                pointRadius: 0
+            },
+            {
+                label: 'Download (Mbps)',
+                data: samples.map(s => s.bandwidth_down_mbps).reverse(),
+                borderColor: '#34D399',
+                borderWidth: 2,
+                tension: 0.3,
+                pointRadius: 0
+            }
+        ];
+        chart.update('none');
+    } catch (e) { console.error(e); }
 }
 
 async function loadSession() {
@@ -592,6 +677,11 @@ function updateDashboard() {
     updateHealthGauges();
     updateUtilizationGauge();
     updateStats();
+    
+    // Update bandwidth chart if on devices tab
+    if (document.getElementById('tab-devices').classList.contains('active')) {
+        updateBandwidthChart();
+    }
 }
 
 function setupEventListeners() {
