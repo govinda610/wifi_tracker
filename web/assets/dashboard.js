@@ -10,20 +10,65 @@ document.addEventListener('DOMContentLoaded', () => {
     initializeChart();
     setupEventListeners();
     setupTabs();
+    setupMobileMenu();
     loadSession();
     connectWebSocket();
 });
 
 // ==================== Tab Navigation ====================
 function setupTabs() {
-    document.querySelectorAll('.tab').forEach(tab => {
-        tab.addEventListener('click', () => {
-            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.nav-item').forEach(item => {
+        item.addEventListener('click', (e) => {
+            e.preventDefault();
+            // Remove active from all nav items
+            document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+            // Remove active from all tab panes
             document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
-            tab.classList.add('active');
-            document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
+            
+            // Activate clicked item
+            item.classList.add('active');
+            const tabId = 'tab-' + item.dataset.tab;
+            document.getElementById(tabId).classList.add('active');
+            
+            // Update breadcrumb
+            const breadcrumb = document.getElementById('breadcrumbPage');
+            if (breadcrumb) breadcrumb.textContent = item.querySelector('.nav-text').textContent;
+            
+            // Close mobile sidebar
+            document.getElementById('sidebar').classList.remove('open');
+            document.getElementById('sidebarOverlay').classList.remove('active');
+            
+            // Trigger tab-specific loads
+            onTabSwitch(item.dataset.tab);
         });
     });
+}
+
+function setupMobileMenu() {
+    const menuToggle = document.getElementById('menuToggle');
+    const sidebar = document.getElementById('sidebar');
+    const overlay = document.getElementById('sidebarOverlay');
+
+    if (menuToggle && sidebar && overlay) {
+        menuToggle.addEventListener('click', () => {
+            sidebar.classList.toggle('open');
+            overlay.classList.toggle('active');
+        });
+
+        overlay.addEventListener('click', () => {
+            sidebar.classList.remove('open');
+            overlay.classList.remove('active');
+        });
+    }
+}
+
+function onTabSwitch(tabName) {
+    if (!currentSessionId && tabName !== 'history') return;
+    
+    if (tabName === 'quality') loadQualityScores();
+    if (tabName === 'incidents') loadIncidents();
+    if (tabName === 'analytics') loadAnalytics();
+    if (tabName === 'history') loadHistory();
 }
 
 // ==================== Chart.js ====================
@@ -99,7 +144,12 @@ function updateStatusCards() {
     const targets = Object.keys(metricsByTarget);
 
     if (targets.length === 0) {
-        container.innerHTML = '<p class="placeholder-text">Waiting for data...</p>';
+        container.innerHTML = `
+            <div class="status-card skeleton-card">
+                <div class="skeleton" style="width:60%;height:12px;margin-bottom:12px"></div>
+                <div class="skeleton" style="width:40%;height:28px;margin-bottom:8px"></div>
+                <div class="skeleton" style="width:80%;height:10px"></div>
+            </div>`.repeat(4);
         return;
     }
 
@@ -113,13 +163,15 @@ function updateStatusCards() {
         const latestLoss = loss.length > 0 ? loss[loss.length - 1].value : null;
         const latestJitter = jitter.length > 0 ? jitter[jitter.length - 1].value : null;
 
-        const pingColor = latestPing === null ? '#888' : latestPing < 30 ? '#4caf50' : latestPing < 100 ? '#ff9800' : '#f44336';
+        const pingClass = latestPing === null ? '' : latestPing < 30 ? 'status-value-good' : latestPing < 100 ? 'status-value-warn' : 'status-value-bad';
 
         cards += `
             <div class="status-card">
-                <h3>${target}</h3>
-                <p style="font-size:22px;font-weight:700;color:${pingColor}">${latestPing !== null ? latestPing.toFixed(1) : '--'} <span style="font-size:12px;color:#888">ms</span></p>
-                <p style="font-size:11px;color:#888;margin-top:4px">Loss: ${latestLoss !== null ? latestLoss.toFixed(1) : '--'}% | Jitter: ${latestJitter !== null ? latestJitter.toFixed(1) : '--'}ms</p>
+                <div class="status-label">${target}</div>
+                <div class="status-value ${pingClass}">${latestPing !== null ? latestPing.toFixed(1) : '--'} <span style="font-size:12px;font-weight:400;color:var(--text-muted)">ms</span></div>
+                <div class="status-card-footer">
+                    Loss: ${latestLoss !== null ? latestLoss.toFixed(1) : '--'}% | Jitter: ${latestJitter !== null ? latestJitter.toFixed(1) : '--'}ms
+                </div>
             </div>`;
     });
 
@@ -129,9 +181,10 @@ function updateStatusCards() {
     if (speedMetrics.length > 0) {
         const latestSpeed = speedMetrics[speedMetrics.length - 1].value;
         cards += `
-            <div class="status-card">
-                <h3>Download Speed</h3>
-                <p style="font-size:22px;font-weight:700;color:#4fc3f7">${latestSpeed.toFixed(1)} <span style="font-size:12px;color:#888">Mbps</span></p>
+            <div class="status-card" style="border-left-color: var(--accent-secondary)">
+                <div class="status-label">Download Speed</div>
+                <div class="status-value status-value-good">${latestSpeed.toFixed(1)} <span style="font-size:12px;font-weight:400;color:var(--text-muted)">Mbps</span></div>
+                <div class="status-card-footer">CDN micro-test</div>
             </div>`;
     }
 
@@ -140,11 +193,13 @@ function updateStatusCards() {
     if (wifiMetrics.length > 0) {
         const rssi = wifiMetrics[wifiMetrics.length - 1].value;
         const quality = rssi > -50 ? 'Excellent' : rssi > -60 ? 'Good' : rssi > -70 ? 'Fair' : 'Poor';
+        const qualityClass = rssi > -60 ? 'status-value-good' : rssi > -70 ? 'status-value-warn' : 'status-value-bad';
+        
         cards += `
-            <div class="status-card">
-                <h3>WiFi Signal</h3>
-                <p style="font-size:22px;font-weight:700;color:#ba68c8">${rssi} <span style="font-size:12px;color:#888">dBm</span></p>
-                <p style="font-size:11px;color:#888;margin-top:4px">${quality}</p>
+            <div class="status-card" style="border-left-color: var(--accent-tertiary)">
+                <div class="status-label">WiFi Signal</div>
+                <div class="status-value ${qualityClass}">${rssi} <span style="font-size:12px;font-weight:400;color:var(--text-muted)">dBm</span></div>
+                <div class="status-card-footer">${quality}</div>
             </div>`;
     }
 
@@ -196,6 +251,7 @@ async function loadSession() {
                 currentSessionId = latest.id;
                 document.getElementById('sessionName').textContent = latest.name;
                 document.getElementById('sessionBadge').textContent = 'RUNNING';
+                document.getElementById('sessionBadge').classList.add('running');
                 document.getElementById('startBtn').disabled = true;
                 document.getElementById('stopBtn').disabled = false;
                 await loadMetrics();
@@ -203,7 +259,7 @@ async function loadSession() {
             }
         }
         document.getElementById('sessionBadge').textContent = 'STOPPED';
-        document.getElementById('sessionBadge').classList.add('stopped');
+        document.getElementById('sessionBadge').classList.remove('running');
         loadHistory();
     } catch (e) {
         console.error('Error loading session:', e);
@@ -221,7 +277,7 @@ async function startNewSession() {
         currentSessionId = session.id;
         document.getElementById('sessionName').textContent = session.name;
         document.getElementById('sessionBadge').textContent = 'RUNNING';
-        document.getElementById('sessionBadge').classList.remove('stopped');
+        document.getElementById('sessionBadge').classList.add('running');
         document.getElementById('startBtn').disabled = true;
         document.getElementById('stopBtn').disabled = false;
         metricsByTarget = {};
@@ -238,7 +294,7 @@ async function stopSession() {
         document.getElementById('startBtn').disabled = false;
         document.getElementById('stopBtn').disabled = true;
         document.getElementById('sessionBadge').textContent = 'STOPPED';
-        document.getElementById('sessionBadge').classList.add('stopped');
+        document.getElementById('sessionBadge').classList.remove('running');
     } catch (e) {
         console.error('Error stopping session:', e);
     }
@@ -325,8 +381,12 @@ function showIncidentBanner(incident) {
     icon.textContent = icons[incident.severity] || '⚠️';
     msg.textContent = `${incident.type}: ${incident.description}`;
 
+    banner.classList.add('card-incident');
     banner.style.display = 'block';
-    setTimeout(() => { banner.style.display = 'none'; }, 30000);
+    setTimeout(() => { 
+        banner.style.display = 'none'; 
+        banner.classList.remove('card-incident');
+    }, 30000);
 }
 
 // ==================== Quality Scores ====================
@@ -536,43 +596,19 @@ async function viewSession(sessionId) {
     currentSessionId = sessionId;
     metricsByTarget = {};
     await loadMetrics();
-    loadQualityScores();
-    loadIncidents();
-    loadAnalytics();
+    onTabSwitch('overview');
 
-    // Switch to overview tab
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    // Switch to overview tab in UI
+    document.querySelectorAll('.nav-item').forEach(t => t.classList.remove('active'));
     document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
-    document.querySelector('[data-tab="overview"]').classList.add('active');
+    const overviewNav = document.querySelector('[data-tab="overview"]');
+    overviewNav.classList.add('active');
     document.getElementById('tab-overview').classList.add('active');
+    
+    // Update breadcrumb
+    const breadcrumb = document.getElementById('breadcrumbPage');
+    if (breadcrumb) breadcrumb.textContent = 'Overview';
 }
 
 // ==================== Tab Content Loading ====================
-// Load content when switching tabs
-const tabObserver = new MutationObserver(() => {
-    const activeTab = document.querySelector('.tab-pane.active');
-    if (!activeTab) return;
-    const tabId = activeTab.id;
-
-    if (tabId === 'tab-quality' && currentSessionId) loadQualityScores();
-    if (tabId === 'tab-incidents' && currentSessionId) loadIncidents();
-    if (tabId === 'tab-analytics' && currentSessionId) loadAnalytics();
-    if (tabId === 'tab-history') loadHistory();
-});
-
-document.addEventListener('DOMContentLoaded', () => {
-    const tabBar = document.querySelector('.tab-bar');
-    if (tabBar) {
-        tabBar.addEventListener('click', () => {
-            setTimeout(() => {
-                const activeTab = document.querySelector('.tab-pane.active');
-                if (!activeTab || !currentSessionId) return;
-                const tabId = activeTab.id;
-                if (tabId === 'tab-quality') loadQualityScores();
-                if (tabId === 'tab-incidents') loadIncidents();
-                if (tabId === 'tab-analytics') loadAnalytics();
-                if (tabId === 'tab-history') loadHistory();
-            }, 50);
-        });
-    }
-});
+// Tab content is now loaded via onTabSwitch called from setupTabs
