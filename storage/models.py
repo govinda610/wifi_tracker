@@ -8,11 +8,11 @@ from datetime import datetime, timezone
 
 def get_db_path() -> str:
     """Get the path to the SQLite database file."""
-    import os
-    # Ensure data directory exists
-    data_dir = os.path.join(os.getcwd(), "data")
-    os.makedirs(data_dir, exist_ok=True)
-    return os.path.join(data_dir, "wifi_monitor.db")
+    from pathlib import Path
+    # Use project-relative path so it works regardless of cwd
+    data_dir = Path(__file__).parent.parent / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return str(data_dir / "wifi_monitor.db")
 
 
 def create_schema(conn: sqlite3.Connection) -> None:

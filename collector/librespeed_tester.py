@@ -1,11 +1,8 @@
 """LibreSpeed-based speed tester — accurate, frequent, self-hosted.
 
 Downloads from and uploads to a self-hosted LibreSpeed backend.
-Uses httpx.Client with connection pooling to avoid TLS handshake overhead
-on every request, which was causing artificially low speed readings.
-
-Requires a LibreSpeed backend (speedtest-go) deployed on a server
-accessible from this machine.
+Uses multiple parallel connections to better saturate the link,
+which is essential for accurate measurements on higher-bandwidth plans.
 """
 
 import asyncio
@@ -18,18 +15,29 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+# Number of parallel connections for download test
+PARALLEL_CONNECTIONS = 4
+# Chunk size in MB requested from LibreSpeed backend per connection
+DOWNLOAD_CHUNK_MB = 25
+# Warmup chunk in MB (establishes TLS connection before timing)
+WARMUP_CHUNK_MB = 4
+# Upload payload size in bytes
+UPLOAD_PAYLOAD_SIZE = 2_000_000
+# Read chunk size for streaming
+STREAM_CHUNK_SIZE = 65536
+
 
 async def librespeed_download_test(
     server_url: str,
     duration_seconds: float = 10.0,
 ) -> Dict[str, Any]:
-    """Download speed test against LibreSpeed backend.
+    """Download speed test using multiple parallel connections.
 
-    Downloads a large chunk of data over a single persistent connection
-    and measures sustained throughput.
+    Uses PARALLEL_CONNECTIONS concurrent streams to better saturate
+    the link, similar to how real speed test tools work.
 
     Args:
-        server_url: Base URL of the LibreSpeed backend (e.g. "https://user:pass@vps/speedtest")
+        server_url: Base URL of the LibreSpeed backend
         duration_seconds: Maximum test duration (default 10s)
 
     Returns:
@@ -40,33 +48,18 @@ async def librespeed_download_test(
             base = server_url.rstrip("/")
             download_url = f"{base}/backend/garbage.php"
 
-            with httpx.Client(verify=False, timeout=30, follow_redirects=True) as client:
-                # Warmup: establish connection (TLS handshake, etc.)
-                # This ensures the measurement phase only measures data transfer.
-                ck_warmup = 4  # 4MB warmup
-                r = client.get(f"{download_url}?ckSize={ck_warmup}")
-                if r.status_code != 200:
-                    return {
-                        "download_speed_mbps": None,
-                        "bytes_downloaded": 0,
-                        "elapsed_seconds": 0,
-                        "error": f"Warmup request failed with status {r.status_code}",
-                    }
+            with httpx.Client(verify=False, timeout=60, follow_redirects=True) as client:
+                # Warmup: establish TLS connection on all parallel streams
+                for _ in range(PARALLEL_CONNECTIONS):
+                    client.get(f"{download_url}?ckSize={WARMUP_CHUNK_MB}")
 
-                # Measurement: download a large chunk and time it
-                # 25MB is enough to saturate a 100 Mbps link for ~2 seconds
-                ck_size = 25  # 25MB
-                start = time.monotonic()
-                total_bytes = 0
+                # Download phase: run parallel streams, each downloading chunks
+                results = _parallel_download(
+                    client, download_url, DOWNLOAD_CHUNK_MB,
+                    duration_seconds, PARALLEL_CONNECTIONS,
+                )
 
-                while time.monotonic() - start < duration_seconds:
-                    with client.stream("GET", f"{download_url}?ckSize={ck_size}") as r:
-                        if r.status_code != 200:
-                            break
-                        for data in r.iter_bytes(chunk_size=65536):
-                            total_bytes += len(data)
-
-                elapsed = time.monotonic() - start
+            total_bytes, elapsed = results
 
             if elapsed <= 0 or total_bytes == 0:
                 return {
@@ -94,6 +87,49 @@ async def librespeed_download_test(
     return await asyncio.to_thread(do_test)
 
 
+def _parallel_download(
+    client: httpx.Client,
+    url: str,
+    chunk_mb: int,
+    duration: float,
+    num_connections: int,
+) -> tuple:
+    """Run parallel download streams and return (total_bytes, elapsed_seconds).
+
+    Each connection independently downloads chunks for the duration.
+    All connections start simultaneously for accurate aggregate measurement.
+    """
+    import concurrent.futures
+
+    total_bytes = 0
+    start = time.monotonic()
+
+    def _single_stream(stream_id: int) -> int:
+        """Single connection downloading chunks for the duration."""
+        stream_bytes = 0
+        while time.monotonic() - start < duration:
+            try:
+                with client.stream("GET", f"{url}?ckSize={chunk_mb}") as resp:
+                    if resp.status_code != 200:
+                        break
+                    for data in resp.iter_bytes(chunk_size=STREAM_CHUNK_SIZE):
+                        stream_bytes += len(data)
+                        # Check duration mid-stream too
+                        if time.monotonic() - start >= duration:
+                            break
+            except Exception:
+                break
+        return stream_bytes
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=num_connections) as executor:
+        futures = [executor.submit(_single_stream, i) for i in range(num_connections)]
+        for future in concurrent.futures.as_completed(futures):
+            total_bytes += future.result()
+
+    elapsed = time.monotonic() - start
+    return total_bytes, elapsed
+
+
 async def librespeed_upload_test(
     server_url: str,
     duration_seconds: float = 5.0,
@@ -115,10 +151,9 @@ async def librespeed_upload_test(
             base = server_url.rstrip("/")
             upload_url = f"{base}/backend/empty.php"
 
-            # 2MB upload chunks — use random data to prevent compression inflating results
-            payload = os.urandom(2_000_000)
+            payload = os.urandom(UPLOAD_PAYLOAD_SIZE)
 
-            with httpx.Client(verify=False, timeout=15, follow_redirects=True) as client:
+            with httpx.Client(verify=False, timeout=30, follow_redirects=True) as client:
                 total_bytes = 0
                 start = time.monotonic()
 
@@ -129,7 +164,6 @@ async def librespeed_upload_test(
                     else:
                         break
 
-                    # If first upload failed, server may not support uploads
                     if total_bytes == 0 and time.monotonic() - start > 2:
                         break
 
@@ -165,12 +199,7 @@ async def collect_and_store_librespeed_download(
     server_url: str,
     plan_download_mbps: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Run LibreSpeed download test and store results.
-
-    Stores download speed as 'download_speed_cdn' metric type (for
-    compatibility with existing dashboard charts and analytics).
-    Also calculates plan_utilization when plan speed is configured.
-    """
+    """Run LibreSpeed download test and store results."""
     from storage.models import insert_metric
 
     result = await librespeed_download_test(server_url)
@@ -204,10 +233,7 @@ async def collect_and_store_librespeed_upload(
     server_url: str,
     plan_upload_mbps: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Run LibreSpeed upload test and store results.
-
-    Stores upload speed as 'upload_speed_cdn' metric type.
-    """
+    """Run LibreSpeed upload test and store results."""
     from storage.models import insert_metric
 
     result = await librespeed_upload_test(server_url)

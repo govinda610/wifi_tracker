@@ -3,6 +3,8 @@
 import pytest
 import sqlite3
 import os
+from pathlib import Path
+from unittest.mock import patch
 from storage.models import (
     get_connection, get_db_path, create_schema, enable_wal_mode,
     create_session, get_session, list_sessions, stop_session,
@@ -13,14 +15,13 @@ from storage.models import (
 @pytest.fixture
 def temp_db(tmp_path):
     """Fixture for temporary database."""
-    original_path = os.getcwd()
-    os.chdir(tmp_path)
-
-    conn = get_connection()
+    db_file = str(tmp_path / "test.db")
+    conn = sqlite3.connect(db_file)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    create_schema(conn)
     yield conn
-
     conn.close()
-    os.chdir(original_path)
 
 
 def test_get_db_path_creates_directory(tmp_path):

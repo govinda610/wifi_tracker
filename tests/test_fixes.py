@@ -54,36 +54,40 @@ from main import (
 
 @pytest.fixture
 def db_conn(tmp_path):
-    """In-memory-safe database connection using tmp_path for the data dir."""
-    original_cwd = os.getcwd()
-    os.chdir(tmp_path)
-    conn = get_connection()
+    """Fresh database connection in tmp_path."""
+    db_file = str(tmp_path / "test.db")
+    conn = sqlite3.connect(db_file)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    create_schema(conn)
     yield conn
     conn.close()
-    os.chdir(original_cwd)
 
 
 @pytest.fixture
 def client(tmp_path):
     """FastAPI TestClient with a fresh database in tmp_path."""
-    original_cwd = os.getcwd()
-    os.chdir(tmp_path)
+    db_file = str(tmp_path / "test.db")
 
-    conn = get_connection()
-    conn.close()
+    def _mock_get_connection():
+        conn = sqlite3.connect(db_file)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        create_schema(conn)
+        return conn
 
-    # Ensure app.state has required attributes
-    if not hasattr(app.state, "config"):
-        app.state.config = {
-            "monitoring": {},
-            "targets": {},
-            "plan": {},
-            "alerts": {"enabled": False},
-        }
+    with patch("api.routes.get_connection", side_effect=_mock_get_connection):
+        # Ensure app.state has required attributes
+        if not hasattr(app.state, "config"):
+            app.state.config = {
+                "monitoring": {},
+                "targets": {},
+                "plan": {},
+                "alerts": {"enabled": False},
+            }
 
-    yield TestClient(app)
-
-    os.chdir(original_cwd)
+        yield TestClient(app)
 
 
 @pytest.fixture
@@ -241,35 +245,25 @@ class TestScheduledFunctionsNullSession:
 class TestConnectionPerCall:
     """Verify that get_connection() returns a fresh connection each time."""
 
-    def test_get_connection_is_fresh(self, tmp_path):
+    def test_get_connection_is_fresh(self):
         """Two calls to get_connection() return different connection objects."""
-        original_cwd = os.getcwd()
-        os.chdir(tmp_path)
+        conn1 = get_connection()
+        conn2 = get_connection()
         try:
-            conn1 = get_connection()
-            conn2 = get_connection()
-            try:
-                assert conn1 is not conn2
-            finally:
-                conn1.close()
-                conn2.close()
+            assert conn1 is not conn2
         finally:
-            os.chdir(original_cwd)
+            conn1.close()
+            conn2.close()
 
-    def test_get_connection_has_busy_timeout(self, tmp_path):
+    def test_get_connection_has_busy_timeout(self):
         """Connections returned by get_connection have busy_timeout = 5000."""
-        original_cwd = os.getcwd()
-        os.chdir(tmp_path)
+        conn = get_connection()
         try:
-            conn = get_connection()
-            try:
-                cursor = conn.execute("PRAGMA busy_timeout")
-                timeout = cursor.fetchone()[0]
-                assert timeout == 5000
-            finally:
-                conn.close()
+            cursor = conn.execute("PRAGMA busy_timeout")
+            timeout = cursor.fetchone()[0]
+            assert timeout == 5000
         finally:
-            os.chdir(original_cwd)
+            conn.close()
 
 
 # ===================================================================
@@ -408,6 +402,8 @@ class TestIncidentDeduplication:
         session_id = create_session(db_conn, "Dedup Test")
         app.state.session_id = session_id
         app.state.config = {"alerts": {"enabled": False}}
+        from alerts.notifier import AlertManager
+        app.state.alert_manager = AlertManager({"enabled": False})
 
         # Insert a metric that triggers HIGH_LATENCY
         insert_metric(db_conn, session_id, "ping_rtt", "8.8.8.8", 200.0, "ms")

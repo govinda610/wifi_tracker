@@ -27,7 +27,7 @@ SCORE_CATEGORIES = {
     },
     "video_calls": {
         "label": "Video Calls (Teams/Zoom)",
-        "metrics": ["jitter", "packet_loss", "upload_speed_ookla"],
+        "metrics": ["jitter", "packet_loss", "upload_speed_cdn", "upload_speed_ookla"],
         "weights": [0.45, 0.35, 0.20],
         "thresholds": {
             "A": {"jitter": 10, "loss": 0.1, "upload": 5},
@@ -126,7 +126,7 @@ def calculate_grade(
     """Calculate A-F quality grade for a use case.
 
     Args:
-        category: One of 'online_gaming',`, `video_calls`, `streaming`, `general_browsing`
+        category: One of 'online_gaming', 'video_calls', 'streaming', 'general_browsing'
         metrics: List of metric dicts from the session
 
     Returns:
@@ -154,6 +154,16 @@ def calculate_grade(
         grade = _score_single_metric(avg_value, threshold_key, thresholds)
         scores[metric_type] = grade
         explanations[metric_type] = f"{avg_value:.1f} {metric_type}"
+
+    # If all scores are None (no data at all), return N/A
+    if all(v is None for v in scores.values()):
+        return {
+            "category": config["label"],
+            "grade": "N/A",
+            "explanation": "No data available for this category",
+            "scores": scores,
+            "explanations": explanations,
+        }
 
     # Calculate overall grade (worst individual grade determines overall)
     grade_order = ["A", "B", "C", "D", "F"]

@@ -63,13 +63,11 @@ async def run_incident_detection() -> None:
     session_id = await _get_active_session_id()
     if session_id is None:
         return
-    from storage.models import get_connection, get_session_metrics, get_incidents
+    from storage.models import get_connection, get_session_metrics, get_incidents, store_incident
     from analysis.incident_detector import detect_incidents
-    from alerts.notifier import AlertManager
 
+    alert_manager = app.state.alert_manager
     config = app.state.config
-    alert_config = config.get("alerts", {})
-    alert_manager = AlertManager(alert_config)
 
     # Only look at metrics from the last 5 minutes to avoid reprocessing history
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
@@ -89,16 +87,17 @@ async def run_incident_detection() -> None:
             if inc.get("timestamp", "") >= recent_cutoff
         }
 
-        incidents = detect_incidents(metrics, conn=conn, session_id=session_id)
+        thresholds = config.get("alerts", {}).get("thresholds")
+        plan_mbps = config.get("plan", {}).get("download_mbps")
+        incidents = detect_incidents(metrics, thresholds=thresholds, plan_mbps=plan_mbps)
 
         for incident in incidents:
-            # Deduplicate: skip if same type was already recorded recently
             key = (incident.get("type"), incident.get("target"))
             if key in recent_types_and_targets:
                 continue
 
-            alert_manager.send_alert(incident)
-            # Broadcast incident to dashboard
+            store_incident(conn, session_id, incident)
+            await alert_manager.send_alert(incident)
             await manager.broadcast({
                 "type": "incident",
                 "session_id": session_id,
@@ -160,29 +159,22 @@ async def scheduled_dns_collection(dns_servers: list) -> None:
         conn.close()
 
 
-async def scheduled_librespeed_download(server_url: str, plan_mbps: float) -> None:
-    """Scheduled LibreSpeed download test."""
+async def scheduled_librespeed_combined(server_url: str, plan_dl: float, plan_ul: float) -> None:
+    """Scheduled LibreSpeed speed test — download then upload sequentially.
+
+    Runs download first, then upload, so they never compete for bandwidth.
+    """
     session_id = await _get_active_session_id()
     if session_id is None:
         return
-    from collector.librespeed_tester import collect_and_store_librespeed_download
+    from collector.librespeed_tester import (
+        collect_and_store_librespeed_download,
+        collect_and_store_librespeed_upload,
+    )
     conn = get_connection()
     try:
-        await collect_and_store_librespeed_download(conn, session_id, server_url, plan_mbps)
-        await broadcast_latest_metrics(session_id)
-    finally:
-        conn.close()
-
-
-async def scheduled_librespeed_upload(server_url: str, plan_mbps: float) -> None:
-    """Scheduled LibreSpeed upload test."""
-    session_id = await _get_active_session_id()
-    if session_id is None:
-        return
-    from collector.librespeed_tester import collect_and_store_librespeed_upload
-    conn = get_connection()
-    try:
-        await collect_and_store_librespeed_upload(conn, session_id, server_url, plan_mbps)
+        await collect_and_store_librespeed_download(conn, session_id, server_url, plan_dl)
+        await collect_and_store_librespeed_upload(conn, session_id, server_url, plan_ul)
         await broadcast_latest_metrics(session_id)
     finally:
         conn.close()
@@ -253,6 +245,7 @@ async def scheduled_device_scan() -> None:
     conn = get_connection()
     try:
         await collect_and_store_devices(conn, session_id)
+        await broadcast_latest_metrics(session_id)
     finally:
         conn.close()
 
@@ -266,6 +259,7 @@ async def scheduled_traffic_sample(monitor) -> None:
     conn = get_connection()
     try:
         await collect_and_store_traffic(conn, session_id, monitor)
+        await broadcast_latest_metrics(session_id)
     finally:
         conn.close()
 
@@ -274,6 +268,8 @@ def check_and_migrate_schema(db_path: str):
     """Check if database needs schema updates and apply them."""
     import sqlite3
     conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA journal_mode=WAL")
     cursor = conn.cursor()
 
     # Get existing tables
@@ -415,6 +411,11 @@ async def main():
     app.state.session_id = session_id
     app.state.config = config
 
+    # Create AlertManager once so cooldown state persists
+    from alerts.notifier import AlertManager
+    alert_config = config.get("alerts", {})
+    app.state.alert_manager = AlertManager(alert_config)
+
     # Setup scheduler
     scheduler = PingScheduler()
     monitoring = config.get("monitoring", {})
@@ -441,30 +442,18 @@ async def main():
         print(f"Scheduled DNS monitoring every {dns_interval}s")
 
     # LibreSpeed download test
-    librespeed_url = targets.get("librespeed_server_url", "")
+    librespeed_url = os.environ.get("LIBRESPEED_SERVER_URL", targets.get("librespeed_server_url", ""))
     plan_ul_mbps = config.get("plan", {}).get("upload_mbps", 100.0)
     if librespeed_url:
-        dl_interval = monitoring.get("librespeed_download_interval_minutes",
-                          monitoring.get("cdn_speed_test_interval_minutes", 2)) * 60
+        librespeed_interval = monitoring.get("librespeed_download_interval_minutes",
+                              monitoring.get("cdn_speed_test_interval_minutes", 2)) * 60
         scheduler.schedule_job(
-            "librespeed_download", dl_interval,
-            scheduled_librespeed_download, librespeed_url, plan_mbps,
+            "librespeed_speed_test", librespeed_interval,
+            scheduled_librespeed_combined, librespeed_url, plan_mbps, plan_ul_mbps,
         )
-        print(f"Scheduled LibreSpeed download every {dl_interval}s")
-        # Run first download test after a short delay
-        asyncio.create_task(_staggered_task(scheduled_librespeed_download(librespeed_url, plan_mbps), 2))
-        print("Triggered initial LibreSpeed download test (staggered)")
-
-        # LibreSpeed upload test
-        ul_interval = monitoring.get("upload_test_interval_seconds", 120)
-        scheduler.schedule_job(
-            "librespeed_upload", ul_interval,
-            scheduled_librespeed_upload, librespeed_url, plan_ul_mbps,
-        )
-        print(f"Scheduled LibreSpeed upload every {ul_interval}s")
-        # Run first upload test after download finishes (staggered)
-        asyncio.create_task(_staggered_task(scheduled_librespeed_upload(librespeed_url, plan_ul_mbps), 15))
-        print("Triggered initial LibreSpeed upload test (staggered)")
+        print(f"Scheduled LibreSpeed speed test (dl+ul) every {librespeed_interval}s")
+        asyncio.create_task(_staggered_task(scheduled_librespeed_combined(librespeed_url, plan_mbps, plan_ul_mbps), 2))
+        print("Triggered initial LibreSpeed speed test (staggered)")
     else:
         print("Warning: No librespeed_server_url configured, skipping LibreSpeed tests")
 

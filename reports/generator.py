@@ -310,9 +310,8 @@ def generate_report(conn, session_id: int) -> str:
     started = session.get("started_at", "N/A")
     ended = session.get("ended_at", datetime.now(timezone.utc).isoformat())
     try:
-        from datetime import datetime as dt, timezone as tz
-        start_dt = dt.fromisoformat(started)
-        end_dt = dt.fromisoformat(ended) if ended != "N/A" else dt.now(tz)
+        start_dt = datetime.fromisoformat(started)
+        end_dt = datetime.fromisoformat(ended) if ended != "N/A" else datetime.now(timezone)
         duration_secs = int((end_dt - start_dt).total_seconds())
         hours, remainder = divmod(duration_secs, 3600)
         minutes, secs = divmod(remainder, 60)

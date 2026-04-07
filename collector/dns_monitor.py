@@ -5,6 +5,13 @@ import socket
 import time
 from typing import List, Dict, Any, Optional
 
+try:
+    import dns.resolver
+    import dns.rdatatype
+    HAS_DNSPYTHON = True
+except ImportError:
+    HAS_DNSPYTHON = False
+
 
 async def dns_lookup(hostname: str, dns_server: Optional[str] = None, timeout: float = 5.0) -> Dict[str, Any]:
     """Measure DNS resolution time for a hostname.
@@ -20,15 +27,25 @@ async def dns_lookup(hostname: str, dns_server: Optional[str] = None, timeout: f
     def do_lookup():
         try:
             start = time.monotonic()
-            # Use system resolver (respects /etc/resolv.conf)
-            socket.getaddrinfo(hostname, None)
+
+            if dns_server and HAS_DNSPYTHON:
+                # Use dnspython to query the specific DNS server
+                resolver = dns.resolver.Resolver()
+                resolver.nameservers = [dns_server]
+                resolver.timeout = timeout
+                resolver.lifetime = timeout
+                resolver.resolve(hostname, dns.rdatatype.A)
+            else:
+                # Fall back to system resolver
+                socket.getaddrinfo(hostname, None)
+
             elapsed_ms = (time.monotonic() - start) * 1000
             return {
                 "resolution_time_ms": round(elapsed_ms, 2),
                 "success": True,
                 "error": None,
             }
-        except socket.gaierror as e:
+        except Exception as e:
             return {
                 "resolution_time_ms": None,
                 "success": False,
@@ -91,12 +108,6 @@ async def collect_and_store_dns(
             insert_metric(
                 conn, session_id, "dns_resolution_time",
                 result["name"], result["resolution_time_ms"], "ms",
-            )
-        else:
-            # Record failure as high resolution time
-            insert_metric(
-                conn, session_id, "dns_resolution_time",
-                result["name"], -1, "ms",  # -1 = failure
             )
 
     # Calculate aggregate failure rate

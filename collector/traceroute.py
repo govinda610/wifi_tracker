@@ -75,7 +75,7 @@ def _parse_traceroute_output(output: str, system: str) -> Dict[str, Any]:
             continue
 
         # Extract IP address if present
-        ip_match = re.search(r'\((\d+\.\d+\.\d+\.\d+)\)', line)
+        ip_match = re.search(r'\(([\d.:a-fA-F]+)\)', line)
         ip = ip_match.group(1) if ip_match else None
 
         # Extract latency values (numbers in ms)

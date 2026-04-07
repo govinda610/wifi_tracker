@@ -7,7 +7,6 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
-import json
 from datetime import datetime
 
 from storage.models import (
@@ -42,6 +41,10 @@ class SessionResponse(BaseModel):
     started_at: str
     ended_at: Optional[str]
     status: str
+    incident_count: Optional[int] = None
+    overall_grade: Optional[str] = None
+    avg_download_mbps: Optional[float] = None
+    avg_upload_mbps: Optional[float] = None
 
 
 class MetricResponse(BaseModel):
@@ -149,6 +152,23 @@ def get_all_sessions():
         conn.close()
 
 
+@app.get("/api/sessions/compare")
+def compare_two_sessions(session_a: int, session_b: int):
+    """Compare metrics between two sessions."""
+    conn = get_connection()
+    try:
+        metrics_a = get_session_metrics(conn, session_a)
+        metrics_b = get_session_metrics(conn, session_b)
+        if not metrics_a:
+            raise HTTPException(status_code=404, detail=f"Session {session_a} not found or empty")
+        if not metrics_b:
+            raise HTTPException(status_code=404, detail=f"Session {session_b} not found or empty")
+        comparison = compare_sessions(metrics_a, metrics_b)
+        return {"session_a": session_a, "session_b": session_b, "comparison": comparison}
+    finally:
+        conn.close()
+
+
 @app.get("/api/sessions/{session_id}", response_model=SessionResponse)
 def get_session_by_id(session_id: int):
     """Get a specific session."""
@@ -192,11 +212,11 @@ def get_session_metrics_by_id(session_id: int, metric_type: Optional[str] = None
 
 
 @app.get("/api/status")
-def get_live_status():
+def get_live_status(session_id: Optional[int] = None):
     """Get current live status (latest metrics)."""
     conn = get_connection()
     try:
-        metrics = get_latest_metrics(conn)
+        metrics = get_latest_metrics(conn, session_id=session_id)
         # Group by metric type and target
         status = {}
         for metric in metrics:
@@ -362,23 +382,6 @@ def get_session_forensics(session_id: int):
         conn.close()
 
 
-@app.get("/api/sessions/compare")
-def compare_two_sessions(session_a: int, session_b: int):
-    """Compare metrics between two sessions."""
-    conn = get_connection()
-    try:
-        metrics_a = get_session_metrics(conn, session_a)
-        metrics_b = get_session_metrics(conn, session_b)
-        if not metrics_a:
-            raise HTTPException(status_code=404, detail=f"Session {session_a} not found or empty")
-        if not metrics_b:
-            raise HTTPException(status_code=404, detail=f"Session {session_b} not found or empty")
-        comparison = compare_sessions(metrics_a, metrics_b)
-        return {"session_a": session_a, "session_b": session_b, "comparison": comparison}
-    finally:
-        conn.close()
-
-
 def get_session_metrics_as_dicts(session_id: int) -> List[Dict[str, Any]]:
     """Helper to get session metrics as a list of dicts."""
     conn = get_connection()
@@ -438,12 +441,17 @@ async def upload_floor_plan(file: UploadFile = File(...)):
     """Upload a floor plan image."""
     upload_dir = os.path.join("data", "floor_plans")
     os.makedirs(upload_dir, exist_ok=True)
-    
-    file_path = os.path.join(upload_dir, file.filename)
+
+    from datetime import datetime as dt
+    base = os.path.basename(file.filename)
+    name, ext = os.path.splitext(base)
+    timestamp = dt.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"{name}_{timestamp}{ext}"
+    file_path = os.path.join(upload_dir, filename)
     with open(file_path, "wb") as f:
         content = await file.read()
         f.write(content)
-    
+
     wifi_mapper.set_floor_plan(file_path)
     return {"status": "ok", "path": file_path}
 

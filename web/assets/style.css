@@ -83,7 +83,8 @@ body {
     gap: 12px;
 }
 
-.sidebar-header .logo {
+.sidebar-header .logo,
+.mobile-header .logo {
     font-size: 18px;
     font-weight: 700;
     background: linear-gradient(135deg, var(--accent-primary), #81d4fa);
@@ -798,3 +799,137 @@ body {
     border-bottom: 1px solid var(--border);
 }
 .status-value-muted { color: var(--text-muted); }
+
+.analytics-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+.analytics-th {
+    text-align: left;
+    padding: 8px;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border);
+}
+.analytics-th-num {
+    text-align: right;
+}
+.analytics-tr {
+    border-bottom: 1px solid var(--border);
+}
+.analytics-td {
+    padding: 8px;
+}
+.analytics-td-num {
+    text-align: right;
+}
+
+/* Quality Grade Cards */
+.grade-card {
+    background: var(--bg-card);
+    border-radius: var(--radius-md);
+    padding: 16px;
+    text-align: center;
+    cursor: pointer;
+    transition: transform 0.2s ease;
+}
+.grade-card:hover { transform: translateY(-2px); }
+.grade-label {
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin-bottom: 8px;
+}
+.grade-badge {
+    display: inline-block;
+    width: 48px;
+    height: 48px;
+    line-height: 48px;
+    border-radius: 50%;
+    font-size: 22px;
+    font-weight: 700;
+    margin-bottom: 8px;
+}
+.grade-A { background: rgba(76, 175, 80, 0.15); color: #4caf50; }
+.grade-B { background: rgba(139, 195, 74, 0.15); color: #8bc34a; }
+.grade-C { background: rgba(255, 152, 0, 0.15); color: #ff9800; }
+.grade-D { background: rgba(255, 87, 34, 0.15); color: #ff5722; }
+.grade-F { background: rgba(244, 67, 54, 0.15); color: #f44336; }
+.grade-explanation {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 4px;
+}
+
+/* Score Details */
+.score-metric {
+    display: flex;
+    justify-content: space-between;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+}
+.score-metric-label { color: var(--text-secondary); font-size: 13px; }
+.score-metric-value { font-weight: 600; font-size: 13px; }
+
+/* Session History */
+.session-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    margin-bottom: 8px;
+    cursor: pointer;
+    transition: background 0.2s ease;
+}
+.session-item:hover { background: var(--bg-card-hover); }
+.session-item-name { font-size: 14px; font-weight: 500; }
+.session-item-time { font-size: 12px; color: var(--text-muted); }
+.session-item-status {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: var(--radius-full);
+}
+.session-item-status.RUNNING { background: var(--accent-secondary-bg); color: var(--accent-secondary); }
+.session-item-status.COMPLETED { background: var(--bg-card-elevated); color: var(--text-muted); }
+.session-item-status.STOPPED { background: var(--accent-danger-bg); color: var(--accent-danger); }
+
+/* Findings */
+.finding-item {
+    padding: 12px;
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    margin-bottom: 8px;
+    border-left: 3px solid var(--accent-primary);
+}
+.finding-title { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.finding-desc { font-size: 12px; color: var(--text-muted); }
+
+/* Incident count badge */
+.badge {
+    display: inline-block;
+    min-width: 20px;
+    height: 20px;
+    line-height: 20px;
+    text-align: center;
+    border-radius: 10px;
+    background: var(--accent-danger);
+    color: white;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 0 6px;
+}
+
+/* Offline device badge */
+.stopped {
+    background: var(--bg-card-elevated) !important;
+    color: var(--text-muted) !important;
+}
+
+/* Grade grid layout */
+#gradesGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 16px;
+}

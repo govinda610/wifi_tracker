@@ -14,8 +14,6 @@ class PingScheduler:
     def __init__(self):
         """Initialize the scheduler."""
         self.scheduler = AsyncIOScheduler()
-        self.current_session_id: Optional[int] = None
-        self.ping_targets: list = []
 
     def start(self) -> None:
         """Start the scheduler."""

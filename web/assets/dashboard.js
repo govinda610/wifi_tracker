@@ -5,6 +5,8 @@ let metricsByTarget = {};
 let allMetricsByTarget = {};  // Full un-truncated data
 let websocket = null;
 let charts = {};
+let sparklineCharts = {};
+let wsReconnectAttempts = 0;
 let planConfig = { download_mbps: 100, upload_mbps: 100 };
 let maxPoints = 500;  // Default: show 500 points (~4 hours of ping at 30s intervals)
 
@@ -76,8 +78,6 @@ const CHART_DEFS = {
         dualLine: true,
         colors: ['#34D399', '#38BDF8'],
         labels: ['Idle Ping', 'Loaded Ping'],
-        fillBetween: true,
-        fillColor: 'rgba(248, 113, 113, 0.15)',
         beginAtZero: true
     },
     dns: {
@@ -100,16 +100,6 @@ const CHART_DEFS = {
         yMin: -100,
         yMax: -20
     },
-    bandwidth: {
-        canvasId: 'bandwidthChart',
-        metricTypes: ['bandwidth_up_mbps', 'bandwidth_down_mbps'],
-        multiTarget: false,
-        yAxisLabel: 'Mbps',
-        dualLine: true,
-        colors: ['#F472B6', '#34D399'],
-        labels: ['Upload (Mbps)', 'Download (Mbps)'],
-        beginAtZero: true
-    }
 };
 
 // ==================== Initialization ====================
@@ -353,22 +343,28 @@ function updateAllCharts() {
                 };
             });
         } else if (def.dualLine) {
-            const allMetrics = Object.values(metricsByTarget).flat();
-            labels = [...new Set(allMetrics.map(m => new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })))].slice(-100);
-            
+            const relevantMetrics = Object.values(metricsByTarget).flat()
+                .filter(m => def.metricTypes.includes(m.metric_type));
+            labels = [...new Set(relevantMetrics.map(m => new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })))].slice(-100);
+
             datasets = def.metricTypes.map((type, idx) => {
-                const metrics = allMetrics.filter(m => m.metric_type === type).slice(-100);
+                const metrics = relevantMetrics.filter(m => m.metric_type === type);
+                const valueMap = new Map(metrics.map(m => [
+                    new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                    m.value
+                ]));
                 const color = def.colors[idx];
                 return {
                     label: def.labels[idx],
-                    data: metrics.map(m => m.value),
+                    data: labels.map(l => valueMap.has(l) ? valueMap.get(l) : null),
                     borderColor: color,
                     _originalColor: color,
                     borderWidth: 2,
                     tension: 0.3,
-                    pointRadius: 0,
+                    pointRadius: 2,
                     pointHoverRadius: 6,
-                    fill: false
+                    fill: false,
+                    spanGaps: true
                 };
             });
         } else {
@@ -409,12 +405,19 @@ function updateHealthGauges() {
         { type: 'packet_loss', label: 'Packet Loss', unit: '%', invert: true, warn: 2, good: 0.5 },
         { type: 'jitter', label: 'Jitter', unit: 'ms', invert: true, warn: 30, good: 10 },
         { type: 'download_speed_cdn', label: 'Download', unit: 'Mbps', invert: false, warn: 25, good: 50 },
-        { type: 'upload_speed_ookla', label: 'Upload', unit: 'Mbps', invert: false, warn: 5, good: 20 },
+        { types: ['upload_speed_cdn', 'upload_speed_ookla'], label: 'Upload', unit: 'Mbps', invert: false, warn: 5, good: 20 },
         { type: 'dns_resolution_time', label: 'DNS', unit: 'ms', invert: true, warn: 50, good: 20 },
     ];
 
     container.innerHTML = gauges.map(g => {
-        const values = allMetrics.filter(m => m.metric_type === g.type).map(m => m.value).filter(v => v !== null && v !== 0);
+        let values;
+        if (g.types) {
+            values = allMetrics.filter(m => g.types.includes(m.metric_type)).map(m => m.value).filter(v => v !== null && v !== 0);
+        } else if (g.type === 'ping_rtt') {
+            values = allMetrics.filter(m => isIcmpPing(m)).map(m => m.value).filter(v => v !== null && v !== 0);
+        } else {
+            values = allMetrics.filter(m => m.metric_type === g.type).map(m => m.value).filter(v => v !== null && v !== 0);
+        }
         const avg = values.length > 0 ? values.reduce((a, b) => a + b, 0) / values.length : null;
         const displayVal = avg !== null ? avg.toFixed(1) : '--';
 
@@ -471,14 +474,19 @@ function updateUtilizationGauge() {
 function renderSparkline(containerId, data, color) {
     const container = document.getElementById(containerId);
     if (!container) return;
-    
+
+    if (sparklineCharts[containerId]) {
+        sparklineCharts[containerId].destroy();
+        delete sparklineCharts[containerId];
+    }
+
     const canvas = document.createElement('canvas');
     canvas.width = 80; canvas.height = 24;
     canvas.className = 'sparkline-canvas';
     container.innerHTML = '';
     container.appendChild(canvas);
 
-    new Chart(canvas.getContext('2d'), {
+    sparklineCharts[containerId] = new Chart(canvas.getContext('2d'), {
         type: 'line',
         data: { labels: data.map((_, i) => i), datasets: [{
             data: data, borderColor: color, borderWidth: 1.5,
@@ -493,11 +501,15 @@ function renderSparkline(containerId, data, color) {
 }
 
 // ==================== UI Updates ====================
+function isIcmpPing(m) {
+    return m.metric_type === 'ping_rtt' && m.target !== 'Ookla Server';
+}
+
 function updateStatusCards() {
     const container = document.getElementById('statusCards');
-    // Only show status cards for targets that have ping data (skip traceroute hops, etc.)
+    // Only show status cards for targets that have ICMP ping data (skip Ookla Server, traceroute hops, etc.)
     const targets = Object.keys(metricsByTarget).filter(t =>
-        metricsByTarget[t].some(m => m.metric_type === 'ping_rtt')
+        metricsByTarget[t].some(m => isIcmpPing(m))
     );
 
     if (targets.length === 0) {
@@ -507,7 +519,7 @@ function updateStatusCards() {
 
     let cards = '';
     targets.forEach(target => {
-        const pings = metricsByTarget[target].filter(m => m.metric_type === 'ping_rtt');
+        const pings = metricsByTarget[target].filter(m => isIcmpPing(m));
         const latestPing = pings.length > 0 ? pings[pings.length - 1].value : null;
         const pingClass = latestPing === null ? '' : latestPing < 30 ? 'status-value-good' : latestPing < 100 ? 'status-value-warn' : 'status-value-bad';
 
@@ -546,7 +558,7 @@ function updateStatusCards() {
     container.innerHTML = cards;
 
     targets.forEach(target => {
-        const pings = metricsByTarget[target].filter(m => m.metric_type === 'ping_rtt').map(m => m.value).slice(-20);
+        const pings = metricsByTarget[target].filter(m => isIcmpPing(m)).map(m => m.value).slice(-20);
         renderSparkline(`sparkline-${target.replace(/\./g, '-')}`, pings, '#38BDF8');
     });
     if (speedMetrics.length > 0) {
@@ -561,7 +573,7 @@ function updateStats() {
     const allPings = [], allLoss = [], allJitter = [], allSpeed = [];
     Object.values(metricsByTarget).forEach(metrics => {
         metrics.forEach(m => {
-            if (m.metric_type === 'ping_rtt' && m.value !== null) allPings.push(m.value);
+            if (isIcmpPing(m) && m.value !== null) allPings.push(m.value);
             if (m.metric_type === 'packet_loss' && m.value !== null) allLoss.push(m.value);
             if (m.metric_type === 'jitter' && m.value !== null) allJitter.push(m.value);
             if (m.metric_type === 'download_speed_cdn' && m.value !== null && m.value > 0) allSpeed.push(m.value);
@@ -595,6 +607,10 @@ function setupTabs() {
             const breadcrumb = document.getElementById('breadcrumbPage');
             if (breadcrumb) breadcrumb.textContent = item.querySelector('.nav-text').textContent;
             onTabSwitch(item.dataset.tab);
+            const sidebar = document.getElementById('sidebar');
+            const overlay = document.getElementById('sidebarOverlay');
+            if (sidebar) sidebar.classList.remove('open');
+            if (overlay) overlay.classList.remove('active');
         });
     });
 }
@@ -661,9 +677,17 @@ async function updateBandwidthChart() {
         const resp = await fetch(`/api/sessions/${currentSessionId}/traffic`);
         const data = await resp.json();
         const samples = data.traffic_samples || [];
-        
-        const chart = charts.bandwidth;
-        if (!chart) return;
+
+        let chart = charts.bandwidth;
+        if (!chart) {
+            const canvas = document.getElementById('bandwidthChart');
+            if (!canvas) return;
+            chart = new Chart(canvas.getContext('2d'), buildChartConfig({
+                yAxisLabel: 'Mbps',
+                beginAtZero: true
+            }));
+            charts.bandwidth = chart;
+        }
         
         const labels = samples.map(s => new Date(s.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })).reverse();
         
@@ -751,7 +775,7 @@ function applyTimeRange() {
     });
 }
 
-function setTimeRange(chartKey, range) {
+function setTimeRange(_chartKey, range) {
     if (range === 'live') maxPoints = 500;
     else if (range === '1h') maxPoints = 120;   // ~1 hour at 30s intervals
     else if (range === 'all') maxPoints = 99999;
@@ -794,7 +818,13 @@ function connectWebSocket() {
             showIncidentBanner(data.incident);
         }
     };
-    websocket.onclose = () => setTimeout(connectWebSocket, 5000);
+    websocket.onopen = () => { wsReconnectAttempts = 0; };
+    websocket.onerror = () => { websocket.close(); };
+    websocket.onclose = () => {
+        const delay = Math.min(5000 * Math.pow(2, wsReconnectAttempts), 60000);
+        wsReconnectAttempts++;
+        setTimeout(connectWebSocket, delay);
+    };
 }
 
 // ==================== Quality Scores ====================
@@ -851,7 +881,7 @@ async function loadIncidents() {
         if (data.incidents.length === 0) { list.innerHTML = '<p class="placeholder-text">No incidents detected</p>'; return; }
         const severityColors = { CRITICAL: '#f44336', WARNING: '#ff9800', INFO: '#2196f3' };
         list.innerHTML = data.incidents.map(inc => `<div class="incident-item">
-            <div><span style="color:${severityColors[inc.severity] || '#888'};font-weight:600">${inc.severity}</span> <strong>${inc.type}</strong></div>
+            <div><span style="color:${severityColors[inc.severity] || '#888'};font-weight:600">${inc.severity}</span> <strong>${inc.incident_type}</strong></div>
             <div style="color:#888;font-size:13px">${inc.description}</div>
             <div style="color:#555;font-size:11px">${inc.timestamp || ''}</div>
         </div>`).join('');
@@ -882,12 +912,12 @@ async function loadAnalytics() {
 function renderStatsTable(statistics) {
     const container = document.getElementById('statsTable');
     if (!statistics || Object.keys(statistics).length === 0) { container.innerHTML = '<p class="placeholder-text">Not enough data</p>'; return; }
-    let html = '<table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="border-bottom:1px solid #2a2a4a"><th style="text-align:left;padding:8px;color:#888">Metric</th><th style="text-align:right;padding:8px;color:#888">Mean</th><th style="text-align:right;padding:8px;color:#888">Median</th><th style="text-align:right;padding:8px;color:#888">Std</th><th style="text-align:right;padding:8px;color:#888">Min</th><th style="text-align:right;padding:8px;color:#888">Max</th><th style="text-align:right;padding:8px;color:#888">P95</th></tr>';
+    let html = '<table class="analytics-table"><thead><tr><th class="analytics-th">Metric</th><th class="analytics-th analytics-th-num">Mean</th><th class="analytics-th analytics-th-num">Median</th><th class="analytics-th analytics-th-num">Std</th><th class="analytics-th analytics-th-num">Min</th><th class="analytics-th analytics-th-num">Max</th><th class="analytics-th analytics-th-num">P95</th></tr></thead><tbody>';
     Object.entries(statistics).forEach(([type, stats]) => {
         if (!stats.mean) return;
-        html += `<tr style="border-bottom:1px solid #1a1a3a"><td style="padding:8px">${type}</td><td style="text-align:right;padding:8px">${stats.mean}</td><td style="text-align:right;padding:8px">${stats.median}</td><td style="text-align:right;padding:8px">${stats.std}</td><td style="text-align:right;padding:8px">${stats.min}</td><td style="text-align:right;padding:8px">${stats.max}</td><td style="text-align:right;padding:8px">${stats.p95}</td></tr>`;
+        html += `<tr class="analytics-tr"><td class="analytics-td">${type}</td><td class="analytics-td analytics-td-num">${stats.mean}</td><td class="analytics-td analytics-td-num">${stats.median}</td><td class="analytics-td analytics-td-num">${stats.std}</td><td class="analytics-td analytics-td-num">${stats.min}</td><td class="analytics-td analytics-td-num">${stats.max}</td><td class="analytics-td analytics-td-num">${stats.p95}</td></tr>`;
     });
-    container.innerHTML = html + '</table>';
+    container.innerHTML = html + '</tbody></table>';
 }
 
 function renderPatterns(patterns) {
@@ -922,6 +952,19 @@ async function loadHistory() {
 async function viewSession(sessionId) {
     currentSessionId = sessionId;
     metricsByTarget = {};
+    try {
+        const resp = await fetch(`/api/sessions`);
+        const sessions = await resp.json();
+        const session = sessions.find(s => s.id === sessionId);
+        if (session) {
+            document.getElementById('sessionName').textContent = session.name;
+            const badge = document.getElementById('sessionBadge');
+            badge.textContent = session.status;
+            badge.classList.toggle('running', session.status === 'RUNNING');
+            document.getElementById('startBtn').disabled = session.status === 'RUNNING';
+            document.getElementById('stopBtn').disabled = session.status !== 'RUNNING';
+        }
+    } catch (e) { console.error(e); }
     await loadMetrics();
     onTabSwitch('overview');
     document.querySelectorAll('.nav-item').forEach(t => t.classList.remove('active'));
@@ -972,19 +1015,23 @@ function setupWifiMap() {
         canvas.className = 'wifi-heatmap-overlay';
         canvas.id = 'wifiHeatmapCanvas';
         container.appendChild(canvas);
-        
-        // Handle clicks on the image
-        container.addEventListener('click', async (evt) => {
+
+        // Handle clicks on the image (remove previous listener to avoid accumulation)
+        if (container._wifiMapClickHandler) {
+            container.removeEventListener('click', container._wifiMapClickHandler);
+        }
+        container._wifiMapClickHandler = async (evt) => {
             const rect = img.getBoundingClientRect();
             const x = (evt.clientX - rect.left) / rect.width;
             const y = (evt.clientY - rect.top) / rect.height;
-            
+
             const sample = await (await fetch(`/api/wifi-map/sample?x=${x}&y=${y}`, {method:'POST'})).json();
-            
+
             // Draw sample dot on canvas
             drawSampleDot(canvas, x, y, sample.rssi);
             updateWifiSamplesList();
-        });
+        };
+        container.addEventListener('click', container._wifiMapClickHandler);
     });
 
     // Check for existing floor plan

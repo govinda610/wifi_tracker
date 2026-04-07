@@ -4,7 +4,9 @@ import pytest
 import os
 import time
 
-from analysis.incident_detector import detect_incidents, INCIDENT_RULES
+from analysis.incident_detector import detect_incidents, build_incident_rules
+
+INCIDENT_RULES = build_incident_rules()
 from analysis.scorer import calculate_grade, calculate_all_grades, SCORE_CATEGORIES
 
 
@@ -14,13 +16,15 @@ class TestIncidentDetection:
         """Test outage detection when all targets fail."""
         metrics = [
             {"metric_type": "ping_rtt", "target": "8.8.8.8", "value": None},
+            {"metric_type": "ping_rtt", "target": "8.8.8.8", "value": None},
+            {"metric_type": "ping_rtt", "target": "8.8.8.8", "value": None},
             {"metric_type": "ping_rtt", "target": "1.1.1.1", "value": None},
-            {"metric_type": "ping_rtt", "target": "Gateway", "value": None},
+            {"metric_type": "ping_rtt", "target": "1.1.1.1", "value": None},
+            {"metric_type": "ping_rtt", "target": "1.1.1.1", "value": None},
         ]
         incidents = detect_incidents(metrics)
-        # Outage may or may not be detected (depends on implementation)
-        # Just verify the function runs without error
-        assert isinstance(incidents, list)
+        assert any(i["type"] == "OUTAGE" for i in incidents)
+        assert any(i["target"] == "All Targets" for i in incidents)
 
     def test_detect_packet_loss_warning(self):
         """Test packet loss warning at 2-10%."""
@@ -29,14 +33,17 @@ class TestIncidentDetection:
         ]
         incidents = detect_incidents(metrics)
         assert any(i["type"] == "PACKET_LOSS_SPIKE" for i in incidents)
+        assert any(i.get("target") == "8.8.8.8" for i in incidents)
 
     def test_detect_high_latency(self):
-        """Test high latency detection."""
+        """Test high latency detection (requires 2 consecutive)."""
         metrics = [
+            {"metric_type": "ping_rtt", "target": "8.8.8.8", "value": 200.0},
             {"metric_type": "ping_rtt", "target": "8.8.8.8", "value": 200.0},
         ]
         incidents = detect_incidents(metrics)
         assert any(i["type"] == "HIGH_LATENCY" for i in incidents)
+        assert any(i.get("target") == "8.8.8.8" for i in incidents)
 
     def test_detect_bufferbloat(self):
         """Test bufferbloat detection."""
@@ -55,6 +62,34 @@ class TestIncidentDetection:
         ]
         incidents = detect_incidents(metrics)
         assert len(incidents) == 0
+
+    def test_high_latency_requires_consecutive(self):
+        """Single high-latency reading should NOT trigger."""
+        metrics = [
+            {"metric_type": "ping_rtt", "target": "8.8.8.8", "value": 200.0},
+        ]
+        incidents = detect_incidents(metrics)
+        assert not any(i["type"] == "HIGH_LATENCY" for i in incidents)
+
+    def test_speed_drop_requires_consecutive(self):
+        """Single low-speed reading should NOT trigger SPEED_DROP."""
+        metrics = [
+            {"metric_type": "download_speed_cdn", "target": "CDN", "value": 10.0},
+        ]
+        incidents = detect_incidents(metrics, plan_mbps=100.0)
+        assert not any(i["type"] == "SPEED_DROP" for i in incidents)
+
+    def test_configurable_thresholds(self):
+        """Custom thresholds override defaults."""
+        metrics = [
+            {"metric_type": "ping_rtt", "target": "8.8.8.8", "value": 120.0},
+            {"metric_type": "ping_rtt", "target": "8.8.8.8", "value": 120.0},
+        ]
+        incidents_default = detect_incidents(metrics)
+        assert not any(i["type"] == "HIGH_LATENCY" for i in incidents_default)
+
+        incidents_custom = detect_incidents(metrics, thresholds={"ping_ms": 100.0})
+        assert any(i["type"] == "HIGH_LATENCY" for i in incidents_custom)
 
 
 # ==================== Quality Scoring ====================
@@ -80,9 +115,9 @@ class TestQualityScoring:
         assert result["grade"] == "F"
 
     def test_gaming_grade_no_data(self):
-        """Test grade with no metrics returns F."""
+        """Test grade with no metrics returns N/A."""
         result = calculate_grade("online_gaming", [])
-        assert result["grade"] == "F"
+        assert result["grade"] == "N/A"
 
     def test_all_categories(self):
         """Test all four categories are scored."""
@@ -120,13 +155,14 @@ class TestQualityScoring:
 
 # ==================== Alert Manager ====================
 class TestAlertManager:
-    def test_alert_disabled(self):
+    @pytest.mark.asyncio
+    async def test_alert_disabled(self):
         """Test alerts don't fire when disabled."""
         from alerts.notifier import AlertManager
         config = {"enabled": False}
         manager = AlertManager(config)
         incident = {"type": "OUTAGE", "severity": "CRITICAL", "description": "test"}
-        result = manager.send_alert(incident)
+        result = await manager.send_alert(incident)
         assert result is False  # Should not send
 
     def test_cooldown_prevents_spam(self):

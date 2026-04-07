@@ -1,7 +1,7 @@
 """Alert notifications - Email and Telegram dispatchers."""
 
+import asyncio
 import smtplib
-import json
 import time as time_mod
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -40,8 +40,11 @@ class AlertManager:
         """Record that an alert was just sent for cooldown tracking."""
         self.last_alert_times[incident_type] = time_mod.time()
 
-    def send_alert(self, incident: Dict[str, Any]) -> bool:
+    async def send_alert(self, incident: Dict[str, Any]) -> bool:
         """Send alert for an incident through all configured channels.
+
+        Uses asyncio.to_thread() to avoid blocking the event loop with
+        synchronous SMTP and HTTP calls.
 
         Args:
             incident: Dict with 'type', 'severity', 'description' keys
@@ -58,7 +61,7 @@ class AlertManager:
         email_config = self.config.get("email", {})
         if email_config.get("enabled", False):
             try:
-                self._send_email_alert(incident, email_config)
+                await asyncio.to_thread(self._send_email_alert, incident, email_config)
                 sent = True
             except Exception as e:
                 print(f"Email alert failed: {e}")
@@ -67,7 +70,7 @@ class AlertManager:
         telegram_config = self.config.get("telegram", {})
         if telegram_config.get("enabled", False):
             try:
-                self._send_telegram_alert(incident, telegram_config)
+                await asyncio.to_thread(self._send_telegram_alert, incident, telegram_config)
                 sent = True
             except Exception as e:
                 print(f"Telegram alert failed: {e}")
@@ -93,7 +96,7 @@ class AlertManager:
         msg['Subject'] = subject
         msg['From'] = config['username']
         msg['To'] = config['to']
-        msg.attach(MIMEText('text', body, 'plain'))
+        msg.attach(MIMEText(body, 'plain'))
 
         with smtplib.SMTP(config['smtp_host'], config['smtp_port']) as server:
             server.starttls()

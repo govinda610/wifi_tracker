@@ -55,26 +55,21 @@ async def ping_multiple_targets(targets: List[Dict[str, str]]) -> List[Dict[str,
     Returns:
         List of dicts with ping results for each target
     """
-    tasks = []
+    coroutines = []
+    target_info = []
     for target in targets:
         host = target["host"]
         if host == "auto":
             # Skip auto detection in test/mock scenarios
             # In real usage, gateway detection happens elsewhere
             continue
-        task = ping_target(host)
-        tasks.append((target, task))
+        coroutines.append(ping_target(host))
+        target_info.append(target)
 
     results = []
-    for target, task in tasks:
-        try:
-            ping_result = await task
-            results.append({
-                "name": target["name"],
-                "host": target["host"],
-                **ping_result,
-            })
-        except Exception as e:
+    ping_results = await asyncio.gather(*coroutines, return_exceptions=True)
+    for target, result in zip(target_info, ping_results):
+        if isinstance(result, Exception):
             # Log error but don't fail other pings
             results.append({
                 "name": target["name"],
@@ -82,7 +77,13 @@ async def ping_multiple_targets(targets: List[Dict[str, str]]) -> List[Dict[str,
                 "avg_rtt_ms": None,
                 "packet_loss_pct": 100.0,
                 "jitter_ms": None,
-                "error": str(e),
+                "error": str(result),
+            })
+        else:
+            results.append({
+                "name": target["name"],
+                "host": target["host"],
+                **result,
             })
 
     return results

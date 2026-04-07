@@ -1,25 +1,31 @@
 """Tests for FastAPI routes."""
 
+import sqlite3
 import pytest
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 from api.routes import app
+from storage.models import create_schema
 
 
 @pytest.fixture
 def client(tmp_path):
     """Fixture for test client."""
-    import os
-    original_cwd = os.getcwd()
-    os.chdir(tmp_path)
+    db_file = str(tmp_path / "test.db")
 
-    from storage.models import get_connection
-    # Ensure DB exists
-    conn = get_connection()
-    conn.close()
+    def _mock_get_connection():
+        conn = sqlite3.connect(db_file)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        create_schema(conn)
+        return conn
 
-    yield TestClient(app)
-
-    os.chdir(original_cwd)
+    with patch("storage.models.get_connection", side_effect=_mock_get_connection), \
+         patch("api.routes.get_connection", side_effect=_mock_get_connection):
+        if not hasattr(app.state, "config"):
+            app.state.config = {"monitoring": {}, "targets": {}, "plan": {}, "alerts": {"enabled": False}}
+        yield TestClient(app)
 
 
 def test_create_session(client):
@@ -91,15 +97,15 @@ def test_stop_session(client):
 
 def test_get_session_metrics(client):
     """Test getting metrics for a session."""
-    from storage.models import get_connection, insert_metric
+    import storage.models as models
 
     # Create session
     create_response = client.post("/api/sessions", json={"name": "Test"})
     session_id = create_response.json()["id"]
 
-    # Add a metric manually
-    conn = get_connection()
-    insert_metric(conn, session_id, "ping_rtt", "8.8.8.8", 25.0, "ms")
+    # Add a metric manually using the same mocked connection
+    conn = models.get_connection()
+    models.insert_metric(conn, session_id, "ping_rtt", "8.8.8.8", 25.0, "ms")
     conn.close()
 
     response = client.get(f"/api/sessions/{session_id}/metrics")

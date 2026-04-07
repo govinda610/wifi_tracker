@@ -1,21 +1,20 @@
 """Pytest fixtures and configuration."""
 
 import pytest
-from storage.models import get_connection
+import sqlite3
+from storage.models import create_schema
 
 
 @pytest.fixture
 def db_conn(tmp_path):
     """Fixture for database connection."""
-    import os
-    original_cwd = os.getcwd()
-    os.chdir(tmp_path)
-
-    conn = get_connection()
+    db_file = str(tmp_path / "test.db")
+    conn = sqlite3.connect(db_file)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    create_schema(conn)
     yield conn
-
     conn.close()
-    os.chdir(original_cwd)
 
 
 @pytest.fixture
