@@ -57,12 +57,9 @@ async def test_scheduler_integration(tmp_path):
             collection_count += 1
             await collect_and_store_ping(conn, sid, tgts)
 
-        scheduler.schedule_ping_collection(
-            interval_seconds=1,
-            collect_func=counting_collect,
-            conn=conn,
-            targets=targets,
-            session_id=session_id,
+        scheduler.schedule_job(
+            "ping_collection", 1,
+            counting_collect, conn, session_id, targets,
         )
         scheduler.start()
 

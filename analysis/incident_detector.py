@@ -1,7 +1,7 @@
 """Incident detection based on threshold rules."""
 
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 def _any_above_threshold(metrics: List[Dict[str, Any]], threshold_value: float) -> bool:
@@ -150,7 +150,7 @@ def detect_incidents(
                 "severity": rule["severity"],
                 "description": rule["description"],
                 "metric_type": rule_metric_type,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
             }
             detected.append(incident)
             

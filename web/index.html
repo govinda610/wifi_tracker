@@ -111,6 +111,10 @@
                     <svg class="icon"><use href="#icon-clock"/></svg>
                     <span class="nav-text">History</span>
                 </a>
+                <a class="nav-item" data-tab="wifimap">
+                    <svg class="icon"><use href="#icon-signal"/></svg>
+                    <span class="nav-text">WiFi Map</span>
+                </a>
             </nav>
 
             <div class="sidebar-session">
@@ -539,12 +543,39 @@
                         </div>
                     </div>
                 </section>
+
+                <!-- WiFi Map Tab -->
+                <section class="tab-pane" id="tab-wifimap">
+                    <h2>WiFi Signal Map</h2>
+                    <p class="card-subtitle">Upload a floor plan and click locations to measure signal strength</p>
+                    
+                    <div class="card" style="margin-top:16px">
+                        <div class="card-header">
+                            <h2>Floor Plan</h2>
+                            <div>
+                                <input type="file" id="floorPlanUpload" accept="image/*" style="display:none">
+                                <button class="btn btn-outline btn-sm" onclick="document.getElementById('floorPlanUpload').click()">Upload Image</button>
+                                <button class="btn btn-outline btn-sm" onclick="clearWifiSamples()">Clear Samples</button>
+                            </div>
+                        </div>
+                        <div id="wifiMapContainer" class="wifi-map-container">
+                            <p class="placeholder-text">Upload a floor plan image to start mapping</p>
+                        </div>
+                    </div>
+                    
+                    <div class="card" style="margin-top:16px">
+                        <h2>Signal Readings</h2>
+                        <div id="wifiSamplesList"></div>
+                    </div>
+                </section>
             </div>
         </main>
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script>if(typeof Chart==='undefined'){document.write('<script src="/assets/vendor/chart.min.js"><\/script>')}</script>
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1/dist/chartjs-plugin-annotation.min.js"></script>
+    <script>if(typeof ChartAnnotation==='undefined'&&typeof window.chartjsPluginAnnotation==='undefined'){document.write('<script src="/assets/vendor/chartjs-plugin-annotation.min.js"><\/script>')}</script>
     <script src="/assets/dashboard.js"></script>
 </body>
 </html>

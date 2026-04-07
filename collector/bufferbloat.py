@@ -6,26 +6,22 @@ from typing import Dict, Any
 from collector.ping_monitor import ping_target
 
 
-from collector.speed_tester import cdn_speed_test
-
-
 async def bufferbloat_test(
     target: str = "8.8.8.8",
     ping_count: int = 10,
     test_duration: float = 3.0,
-    cdn_url: str = "speed.cloudflare.com",
+    librespeed_url: str = "http://localhost:8080",
 ) -> Dict[str, Any]:
     """Test bufferbloat by measuring latency before and during a load.
 
     Bufferbloat is the increase in latency when the connection is under load.
- It occurs
-    when router buffers are too large, causing packets to queue up.
+    It occurs when router buffers are too large, causing packets to queue up.
 
     Args:
         target: Target to ping for baseline measurement
         ping_count: Number of pings per measurement
         test_duration: How long to run the load test
-        cdn_url: CDN URL for generating load
+        librespeed_url: LibreSpeed server URL for generating load
 
     Returns:
         Dict with idle_ping_ms, loaded_ping_ms, delta_ms, bufferbloat_grade
@@ -37,11 +33,18 @@ async def bufferbloat_test(
     if idle_ping is None:
         return {"error": "Could not measure baseline ping"}
 
-    # Step 2: Generate load while measuring latency
-    load_result = await cdn_speed_test(cdn_url, duration_seconds=test_duration)
-
-    # Step 3: Measure loaded latency (after load test)
+    # Step 2: Start download and ping concurrently to measure latency DURING load
+    from collector.librespeed_tester import librespeed_download_test
+    download_task = asyncio.create_task(
+        librespeed_download_test(librespeed_url, duration_seconds=test_duration)
+    )
+    # Small delay to let the download ramp up and saturate the buffer
+    await asyncio.sleep(0.5)
     loaded_result = await ping_target(target, count=ping_count)
+
+    # Wait for download to finish (should already be done or nearly done)
+    load_result = await download_task
+
     loaded_ping = loaded_result.get("avg_rtt_ms")
 
     if loaded_ping is None:
@@ -71,7 +74,7 @@ async def collect_and_store_bufferbloat(
     conn,
     session_id: int,
     target: str = "8.8.8.8",
-    cdn_url: str = "speed.cloudflare.com",
+    librespeed_url: str = "http://localhost:8080",
 ) -> Dict[str, Any]:
     """Run bufferbloat test and store results.
 
@@ -79,13 +82,13 @@ async def collect_and_store_bufferbloat(
         conn: SQLite connection object
         session_id: Current session ID
         target: Target to ping
-        cdn_url: CDN URL for generating load
+        librespeed_url: LibreSpeed server URL for generating load
     Returns:
         Bufferbloat test results
     """
     from storage.models import insert_metric
 
-    result = await bufferbloat_test(target, cdn_url=cdn_url)
+    result = await bufferbloat_test(target, librespeed_url=librespeed_url)
 
     if result.get("error"):
         return result

@@ -2,8 +2,11 @@
 
 let currentSessionId = null;
 let metricsByTarget = {};
+let allMetricsByTarget = {};  // Full un-truncated data
 let websocket = null;
 let charts = {};
+let planConfig = { download_mbps: 100, upload_mbps: 100 };
+let maxPoints = 500;  // Default: show 500 points (~4 hours of ping at 30s intervals)
 
 // Chart color palette (matches CSS variables)
 const SERIES_COLORS = ['#38BDF8', '#34D399', '#FBBF24', '#F87171', '#A78BFA', '#FB923C'];
@@ -23,12 +26,11 @@ const CHART_DEFS = {
         canvasId: 'downloadSpeedChart',
         metricTypes: ['download_speed_cdn', 'download_speed_ookla'],
         multiTarget: false,
+        dualLine: true,
+        colors: ['#34D399', '#38BDF8'],
+        labels: ['LibreSpeed', 'Ookla'],
         yAxisLabel: 'Mbps',
-        color: '#34D399',
-        gradient: true,
         beginAtZero: true,
-        planLine: true,
-        planKey: 'download_mbps'
     },
     packetLoss: {
         canvasId: 'packetLossChart',
@@ -58,14 +60,13 @@ const CHART_DEFS = {
     },
     uploadSpeed: {
         canvasId: 'uploadSpeedChart',
-        metricTypes: ['upload_speed_ookla'],
+        metricTypes: ['upload_speed_cdn', 'upload_speed_ookla'],
         multiTarget: false,
+        dualLine: true,
+        colors: ['#F472B6', '#FBBF24'],
+        labels: ['LibreSpeed', 'Ookla'],
         yAxisLabel: 'Mbps',
-        color: '#F472B6',
-        gradient: true,
         beginAtZero: true,
-        planLine: true,
-        planKey: 'upload_mbps'
     },
     bufferbloat: {
         canvasId: 'bufferbloatChart',
@@ -117,9 +118,82 @@ document.addEventListener('DOMContentLoaded', () => {
     setupEventListeners();
     setupTabs();
     setupMobileMenu();
+    setupWifiMap();
+    setupChartExpand();
+    loadPlanConfig();
     loadSession();
     connectWebSocket();
 });
+
+async function loadPlanConfig() {
+    try {
+        const resp = await fetch('/api/config/plan');
+        if (resp.ok) planConfig = await resp.json();
+    } catch (e) { /* use defaults */ }
+}
+
+// ==================== Chart Expand/Collapse ====================
+function setupChartExpand() {
+    document.querySelectorAll('.chart-card').forEach(card => {
+        const headerControls = card.querySelector('.header-controls');
+        if (!headerControls || card.querySelector('.btn-expand')) return;
+
+        const btn = document.createElement('button');
+        btn.className = 'btn-expand';
+        btn.title = 'Expand chart';
+        btn.innerHTML = `
+            <svg class="icon-maximize" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <polyline points="9 21 3 21 3 15"></polyline>
+                <line x1="21" y1="3" x2="14" y2="10"></line>
+                <line x1="3" y1="21" x2="10" y2="14"></line>
+            </svg>
+            <svg class="icon-minimize" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 14 10 14 10 20"></polyline>
+                <polyline points="20 10 14 10 14 4"></polyline>
+                <line x1="14" y1="10" x2="21" y2="3"></line>
+                <line x1="3" y1="21" x2="10" y2="14"></line>
+            </svg>
+        `;
+        btn.onclick = () => toggleChartExpand(card);
+        headerControls.insertBefore(btn, headerControls.firstChild);
+    });
+}
+
+function toggleChartExpand(card) {
+    const isExpanded = card.classList.contains('expanded');
+
+    if (isExpanded) {
+        // Collapse
+        card.classList.remove('expanded');
+        const overlay = document.querySelector('.chart-overlay');
+        if (overlay) overlay.remove();
+        document.body.style.overflow = '';
+        document.body.style.zoom = '';
+        document.body.style.transform = '';
+    } else {
+        // Collapse any already-expanded chart
+        const prev = document.querySelector('.chart-card.expanded');
+        if (prev) toggleChartExpand(prev);
+
+        // Create overlay backdrop
+        const overlay = document.createElement('div');
+        overlay.className = 'chart-overlay active';
+        overlay.onclick = () => toggleChartExpand(card);
+        document.body.appendChild(overlay);
+
+        // Expand this chart
+        card.classList.add('expanded');
+        document.body.style.overflow = 'hidden';
+        document.body.style.zoom = '1';
+    }
+
+    // Let Chart.js resize after layout change
+    const canvas = card.querySelector('canvas');
+    if (canvas && canvas.__chart) {
+        setTimeout(() => canvas.__chart.resize(), 50);
+    }
+}
 
 // ==================== Chart.js Plugins ====================
 const crosshairPlugin = {
@@ -241,7 +315,9 @@ function initializeAllCharts() {
     Object.entries(CHART_DEFS).forEach(([key, def]) => {
         const canvas = document.getElementById(def.canvasId);
         if (!canvas) return;
-        charts[key] = new Chart(canvas.getContext('2d'), buildChartConfig(def));
+        const chartInstance = new Chart(canvas.getContext('2d'), buildChartConfig(def));
+        charts[key] = chartInstance;
+        canvas.__chart = chartInstance;  // Store reference for expand/collapse resize
     });
 }
 
@@ -329,14 +405,16 @@ function updateHealthGauges() {
     const allMetrics = Object.values(metricsByTarget).flat();
 
     const gauges = [
-        { label: 'Avg Latency', unit: 'ms', type: 'ping_rtt', good: 30, warn: 80, invert: true },
-        { label: 'Download Speed', unit: 'Mbps', type: 'download_speed_cdn', good: 80, warn: 50, invert: false },
-        { label: 'Packet Loss', unit: '%', type: 'packet_loss', good: 1, warn: 5, invert: true },
-        { label: 'Jitter', unit: 'ms', type: 'jitter', good: 10, warn: 30, invert: true },
+        { type: 'ping_rtt', label: 'Latency', unit: 'ms', invert: true, warn: 100, good: 30 },
+        { type: 'packet_loss', label: 'Packet Loss', unit: '%', invert: true, warn: 2, good: 0.5 },
+        { type: 'jitter', label: 'Jitter', unit: 'ms', invert: true, warn: 30, good: 10 },
+        { type: 'download_speed_cdn', label: 'Download', unit: 'Mbps', invert: false, warn: 25, good: 50 },
+        { type: 'upload_speed_ookla', label: 'Upload', unit: 'Mbps', invert: false, warn: 5, good: 20 },
+        { type: 'dns_resolution_time', label: 'DNS', unit: 'ms', invert: true, warn: 50, good: 20 },
     ];
 
     container.innerHTML = gauges.map(g => {
-        const values = allMetrics.filter(m => m.metric_type === g.type).map(m => m.value).filter(v => v !== null);
+        const values = allMetrics.filter(m => m.metric_type === g.type).map(m => m.value).filter(v => v !== null && v !== 0);
         const avg = values.length > 0 ? values.reduce((a, b) => a + b, 0) / values.length : null;
         const displayVal = avg !== null ? avg.toFixed(1) : '--';
 
@@ -375,9 +453,9 @@ function updateHealthGauges() {
 
 function updateUtilizationGauge() {
     const allMetrics = Object.values(metricsByTarget).flat();
-    const speeds = allMetrics.filter(m => m.metric_type === 'download_speed_cdn').map(m => m.value).filter(v => v != null);
+    const speeds = allMetrics.filter(m => m.metric_type === 'download_speed_cdn').map(m => m.value).filter(v => v != null && v > 0);
     const avgSpeed = speeds.length > 0 ? speeds.reduce((a, b) => a + b, 0) / speeds.length : 0;
-    const planSpeed = 100; // Hardcoded for now
+    const planSpeed = planConfig.download_mbps || 100;
     const pct = planSpeed > 0 ? (avgSpeed / planSpeed) * 100 : 0;
     const arcLength = 251;
     const offset = arcLength - (Math.min(pct, 100) / 100 * arcLength);
@@ -387,7 +465,7 @@ function updateUtilizationGauge() {
     const label = document.getElementById('utilizationLabel');
     if (arc) arc.setAttribute('stroke-dashoffset', offset);
     if (value) value.textContent = pct > 0 ? pct.toFixed(1) + '%' : '--';
-    if (label) label.textContent = `${avgSpeed.toFixed(0)} of ${planSpeed} Mbps`;
+    if (label) label.textContent = avgSpeed > 0 ? `${avgSpeed.toFixed(0)} of ${planSpeed} Mbps` : '--';
 }
 
 function renderSparkline(containerId, data, color) {
@@ -417,7 +495,10 @@ function renderSparkline(containerId, data, color) {
 // ==================== UI Updates ====================
 function updateStatusCards() {
     const container = document.getElementById('statusCards');
-    const targets = Object.keys(metricsByTarget);
+    // Only show status cards for targets that have ping data (skip traceroute hops, etc.)
+    const targets = Object.keys(metricsByTarget).filter(t =>
+        metricsByTarget[t].some(m => m.metric_type === 'ping_rtt')
+    );
 
     if (targets.length === 0) {
         container.innerHTML = `<div class="status-card skeleton-card">...</div>`.repeat(4);
@@ -483,7 +564,7 @@ function updateStats() {
             if (m.metric_type === 'ping_rtt' && m.value !== null) allPings.push(m.value);
             if (m.metric_type === 'packet_loss' && m.value !== null) allLoss.push(m.value);
             if (m.metric_type === 'jitter' && m.value !== null) allJitter.push(m.value);
-            if (m.metric_type === 'download_speed_cdn' && m.value !== null) allSpeed.push(m.value);
+            if (m.metric_type === 'download_speed_cdn' && m.value !== null && m.value > 0) allSpeed.push(m.value);
         });
     });
 
@@ -652,23 +733,30 @@ async function loadMetrics() {
     try {
         const resp = await fetch(`/api/sessions/${currentSessionId}/metrics`);
         const metrics = await resp.json();
-        metricsByTarget = {};
+        allMetricsByTarget = {};
         metrics.forEach(m => {
-            if (!metricsByTarget[m.target]) metricsByTarget[m.target] = [];
-            metricsByTarget[m.target].push(m);
+            if (!allMetricsByTarget[m.target]) allMetricsByTarget[m.target] = [];
+            allMetricsByTarget[m.target].push(m);
         });
-        Object.keys(metricsByTarget).forEach(k => {
-            if (metricsByTarget[k].length > 100) metricsByTarget[k] = metricsByTarget[k].slice(-100);
-        });
+        applyTimeRange();
         updateDashboard();
     } catch (e) { console.error(e); }
 }
 
+function applyTimeRange() {
+    metricsByTarget = {};
+    Object.keys(allMetricsByTarget).forEach(k => {
+        const data = allMetricsByTarget[k];
+        metricsByTarget[k] = data.length > maxPoints ? data.slice(-maxPoints) : data;
+    });
+}
+
 function setTimeRange(chartKey, range) {
-    console.log(`Setting time range for ${chartKey} to ${range}`);
-    // In a real implementation, this would trigger an API call or filter the local buffer
-    // For now, we'll just log it. Live updates already show the last 100 points.
-    // Full implementation of 'Last Hour' and 'All Data' would require Phase 4/5 API support.
+    if (range === 'live') maxPoints = 500;
+    else if (range === '1h') maxPoints = 120;   // ~1 hour at 30s intervals
+    else if (range === 'all') maxPoints = 99999;
+    applyTimeRange();
+    updateDashboard();
 }
 
 function updateDashboard() {
@@ -697,10 +785,10 @@ function connectWebSocket() {
         const data = JSON.parse(event.data);
         if (data.type === 'metrics_update' && data.session_id === currentSessionId) {
             data.metrics.forEach(m => {
-                if (!metricsByTarget[m.target]) metricsByTarget[m.target] = [];
-                metricsByTarget[m.target].push(m);
-                if (metricsByTarget[m.target].length > 100) metricsByTarget[m.target].shift();
+                if (!allMetricsByTarget[m.target]) allMetricsByTarget[m.target] = [];
+                allMetricsByTarget[m.target].push(m);
             });
+            applyTimeRange();
             updateDashboard();
         } else if (data.type === 'incident') {
             showIncidentBanner(data.incident);
@@ -852,4 +940,136 @@ function showIncidentBanner(incident) {
     banner.classList.add('card-incident');
     banner.style.display = 'block';
     setTimeout(() => { banner.style.display = 'none'; banner.classList.remove('card-incident'); }, 30000);
+}
+
+// ==================== WiFi Map ====================
+
+function setupWifiMap() {
+    const uploadInput = document.getElementById('floorPlanUpload');
+    if (!uploadInput) return;
+
+    uploadInput.addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        
+        const formData = new FormData();
+        formData.append('file', file);
+        
+        await fetch('/api/wifi-map/upload-floor-plan', { method: 'POST', body: formData });
+        
+        // Display the image
+        const container = document.getElementById('wifiMapContainer');
+        const img = document.createElement('img');
+        img.src = URL.createObjectURL(file);
+        img.className = 'floor-plan-img';
+        img.id = 'floorPlanImg';
+        
+        container.innerHTML = '';
+        container.appendChild(img);
+        
+        // Add canvas overlay for heatmap dots
+        const canvas = document.createElement('canvas');
+        canvas.className = 'wifi-heatmap-overlay';
+        canvas.id = 'wifiHeatmapCanvas';
+        container.appendChild(canvas);
+        
+        // Handle clicks on the image
+        container.addEventListener('click', async (evt) => {
+            const rect = img.getBoundingClientRect();
+            const x = (evt.clientX - rect.left) / rect.width;
+            const y = (evt.clientY - rect.top) / rect.height;
+            
+            const sample = await (await fetch(`/api/wifi-map/sample?x=${x}&y=${y}`, {method:'POST'})).json();
+            
+            // Draw sample dot on canvas
+            drawSampleDot(canvas, x, y, sample.rssi);
+            updateWifiSamplesList();
+        });
+    });
+
+    // Check for existing floor plan
+    fetch('/api/wifi-map/samples').then(r => r.json()).then(data => {
+        if (data.floor_plan) {
+            // In a real app we'd load the image from the server path
+            // For now, if we refresh, the local URL.createObjectURL is lost.
+            // But we can still update the list.
+            updateWifiSamplesList();
+        }
+    });
+}
+
+function drawSampleDot(canvas, x, y, rssi) {
+    // Resize canvas to match image
+    const img = document.getElementById('floorPlanImg');
+    if (!img) return;
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    
+    const ctx = canvas.getContext('2d');
+    const px = x * canvas.width;
+    const py = y * canvas.height;
+    
+    // Color based on RSSI
+    let color = '#34D399';  // Good (> -50)
+    if (rssi === null) color = '#64748B';
+    else if (rssi < -70) color = '#F87171';  // Poor
+    else if (rssi < -60) color = '#FBBF24';  // Fair
+    else if (rssi < -50) color = '#6EE7B7';  // Good
+    
+    // Draw radial gradient dot
+    const gradient = ctx.createRadialGradient(px, py, 0, px, py, 30);
+    gradient.addColorStop(0, color + 'AA');
+    gradient.addColorStop(1, color + '00');
+    ctx.fillStyle = gradient;
+    ctx.beginPath();
+    ctx.arc(px, py, 30, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Center dot
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(px, py, 5, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Label
+    ctx.fillStyle = '#F1F5F9';
+    ctx.font = '24px Inter, sans-serif'; // Larger font for natural width canvas
+    ctx.textAlign = 'center';
+    ctx.fillText(rssi ? `${rssi} dBm` : 'N/A', px, py - 20);
+}
+
+async function clearWifiSamples() {
+    await fetch('/api/wifi-map/samples', { method: 'DELETE' });
+    const canvas = document.getElementById('wifiHeatmapCanvas');
+    if (canvas) {
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    updateWifiSamplesList();
+}
+
+async function updateWifiSamplesList() {
+    const resp = await fetch('/api/wifi-map/samples');
+    const data = await resp.json();
+    const container = document.getElementById('wifiSamplesList');
+    if (!data.samples || data.samples.length === 0) {
+        container.innerHTML = '<p class="placeholder-text">No samples taken yet</p>';
+        return;
+    }
+    
+    container.innerHTML = `
+        <table class="stats-table">
+            <thead><tr><th>Time</th><th>X</th><th>Y</th><th>RSSI</th></tr></thead>
+            <tbody>${data.samples.map(s => {
+                const rssi = s.rssi;
+                const colorClass = rssi === null ? 'status-value-muted' : rssi > -60 ? 'status-value-good' : rssi > -70 ? 'status-value-warn' : 'status-value-bad';
+                return `
+                <tr>
+                    <td>${new Date(s.timestamp).toLocaleTimeString()}</td>
+                    <td>${(s.x * 100).toFixed(1)}%</td>
+                    <td>${(s.y * 100).toFixed(1)}%</td>
+                    <td><span class="${colorClass}">${rssi !== null ? rssi + ' dBm' : 'N/A'}</span></td>
+                </tr>`;
+            }).join('')}</tbody>
+        </table>`;
 }

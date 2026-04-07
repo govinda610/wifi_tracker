@@ -3,7 +3,7 @@
 import base64
 import io
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 
 from jinja2 import Template
@@ -308,11 +308,11 @@ def generate_report(conn, session_id: int) -> str:
     avg_ping = f"{sum(ping_values) / len(ping_values):.1f}" if ping_values else "N/A"
 
     started = session.get("started_at", "N/A")
-    ended = session.get("ended_at", datetime.utcnow().isoformat())
+    ended = session.get("ended_at", datetime.now(timezone.utc).isoformat())
     try:
-        from datetime import datetime as dt
+        from datetime import datetime as dt, timezone as tz
         start_dt = dt.fromisoformat(started)
-        end_dt = dt.fromisoformat(ended) if ended != "N/A" else dt.utcnow()
+        end_dt = dt.fromisoformat(ended) if ended != "N/A" else dt.now(tz)
         duration_secs = int((end_dt - start_dt).total_seconds())
         hours, remainder = divmod(duration_secs, 3600)
         minutes, secs = divmod(remainder, 60)
@@ -331,7 +331,7 @@ def generate_report(conn, session_id: int) -> str:
     template = Template(REPORT_TEMPLATE)
     html = template.render(
         session_name=session.get("name", "WiFi Session"),
-        generated_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC"),
+        generated_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         summary=summary,
         grades=grades,
         incidents=incidents,
@@ -355,7 +355,7 @@ def save_report(conn, session_id: int, output_dir: str = "reports") -> str:
     html = generate_report(conn, session_id)
 
     os.makedirs(output_dir, exist_ok=True)
-    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     filename = f"report_session_{session_id}_{timestamp}.html"
     filepath = os.path.join(output_dir, filename)
 

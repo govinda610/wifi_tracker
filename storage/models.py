@@ -156,6 +156,7 @@ def get_connection() -> sqlite3.Connection:
     db_path = get_db_path()
     conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row  # Enable column access by name
+    conn.execute("PRAGMA busy_timeout = 5000")  # Retry for up to 5s on SQLITE_BUSY
     enable_wal_mode(conn)
     create_schema(conn)
     return conn
@@ -172,7 +173,7 @@ def create_session(conn: sqlite3.Connection, name: str) -> int:
         ID of the created session
     """
     cursor = conn.cursor()
-    started_at = datetime.utcnow().isoformat()
+    started_at = datetime.now(timezone.utc).isoformat()
     cursor.execute("""
         INSERT INTO sessions (name, started_at, status)
         VALUES (?, ?, 'RUNNING')
@@ -221,7 +222,7 @@ def stop_session(conn: sqlite3.Connection, session_id: int) -> None:
         session_id: Session ID to stop
     """
     cursor = conn.cursor()
-    ended_at = datetime.utcnow().isoformat()
+    ended_at = datetime.now(timezone.utc).isoformat()
     cursor.execute("""
         UPDATE sessions
         SET status = 'COMPLETED', ended_at = ?
@@ -249,7 +250,7 @@ def insert_metric(
         unit: Unit of measurement (e.g., 'ms', '%')
     """
     cursor = conn.cursor()
-    timestamp = datetime.utcnow().isoformat()
+    timestamp = datetime.now(timezone.utc).isoformat()
     cursor.execute("""
         INSERT INTO metrics (session_id, timestamp, metric_type, target, value, unit)
         VALUES (?, ?, ?, ?, ?, ?)
@@ -261,6 +262,7 @@ def get_session_metrics(
     conn: sqlite3.Connection,
     session_id: int,
     metric_type: Optional[str] = None,
+    since: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Get metrics for a session.
 
@@ -268,62 +270,94 @@ def get_session_metrics(
         conn: SQLite connection object
         session_id: Session ID
         metric_type: Optional filter by metric type
+        since: Optional ISO-format timestamp to filter metrics from (inclusive)
 
     Returns:
         List of metric dicts
     """
     cursor = conn.cursor()
+    conditions = ["session_id = ?"]
+    params: list = [session_id]
+
     if metric_type:
-        cursor.execute("""
-            SELECT * FROM metrics
-            WHERE session_id = ? AND metric_type = ?
-            ORDER BY timestamp ASC
-        """, (session_id, metric_type))
-    else:
-        cursor.execute("""
-            SELECT * FROM metrics
-            WHERE session_id = ?
-            ORDER BY timestamp ASC
-        """, (session_id,))
+        conditions.append("metric_type = ?")
+        params.append(metric_type)
+    if since:
+        conditions.append("timestamp >= ?")
+        params.append(since)
+
+    where_clause = " AND ".join(conditions)
+    cursor.execute(
+        f"SELECT * FROM metrics WHERE {where_clause} ORDER BY timestamp ASC",
+        params,
+    )
     return [dict(row) for row in cursor.fetchall()]
 
 
 def get_latest_metrics(
     conn: sqlite3.Connection,
     metric_type: Optional[str] = None,
+    session_id: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Get the most recent metric for each target.
 
     Args:
         conn: SQLite connection object
         metric_type: Optional filter by metric type
+        session_id: Optional filter by session ID. When None, queries all sessions.
 
     Returns:
         List of most recent metric dicts
     """
     cursor = conn.cursor()
     if metric_type:
-        cursor.execute("""
-            SELECT m1.* FROM metrics m1
-            INNER JOIN (
-                SELECT target, MAX(timestamp) as max_time
-                FROM metrics
-                WHERE metric_type = ?
-                GROUP BY target
-            ) m2 ON m1.target = m2.target AND m1.timestamp = m2.max_time
-            WHERE m1.metric_type = ?
-        """, (metric_type, metric_type))
+        if session_id is not None:
+            cursor.execute("""
+                SELECT m1.* FROM metrics m1
+                INNER JOIN (
+                    SELECT target, MAX(timestamp) as max_time
+                    FROM metrics
+                    WHERE metric_type = ? AND session_id = ?
+                    GROUP BY target
+                ) m2 ON m1.target = m2.target AND m1.timestamp = m2.max_time
+                WHERE m1.metric_type = ? AND m1.session_id = ?
+            """, (metric_type, session_id, metric_type, session_id))
+        else:
+            cursor.execute("""
+                SELECT m1.* FROM metrics m1
+                INNER JOIN (
+                    SELECT target, MAX(timestamp) as max_time
+                    FROM metrics
+                    WHERE metric_type = ?
+                    GROUP BY target
+                ) m2 ON m1.target = m2.target AND m1.timestamp = m2.max_time
+                WHERE m1.metric_type = ?
+            """, (metric_type, metric_type))
     else:
-        cursor.execute("""
-            SELECT m1.* FROM metrics m1
-            INNER JOIN (
-                SELECT metric_type, target, MAX(timestamp) as max_time
-                FROM metrics
-                GROUP BY metric_type, target
-            ) m2 ON m1.metric_type = m2.metric_type
-                AND m1.target = m2.target
-                AND m1.timestamp = m2.max_time
-        """)
+        if session_id is not None:
+            cursor.execute("""
+                SELECT m1.* FROM metrics m1
+                INNER JOIN (
+                    SELECT metric_type, target, MAX(timestamp) as max_time
+                    FROM metrics
+                    WHERE session_id = ?
+                    GROUP BY metric_type, target
+                ) m2 ON m1.metric_type = m2.metric_type
+                    AND m1.target = m2.target
+                    AND m1.timestamp = m2.max_time
+                WHERE m1.session_id = ?
+            """, (session_id, session_id))
+        else:
+            cursor.execute("""
+                SELECT m1.* FROM metrics m1
+                INNER JOIN (
+                    SELECT metric_type, target, MAX(timestamp) as max_time
+                    FROM metrics
+                    GROUP BY metric_type, target
+                ) m2 ON m1.metric_type = m2.metric_type
+                    AND m1.target = m2.target
+                    AND m1.timestamp = m2.max_time
+            """)
     return [dict(row) for row in cursor.fetchall()]
 
 

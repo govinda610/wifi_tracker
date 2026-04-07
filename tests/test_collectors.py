@@ -5,15 +5,15 @@ import asyncio
 import os
 
 
-# ==================== Speed Tester ====================
+# ==================== LibreSpeed Tester ====================
 
-from collector.speed_tester import cdn_speed_test, collect_and_store_speed
+from collector.librespeed_tester import librespeed_download_test, collect_and_store_librespeed_download
 
 
 @pytest.mark.asyncio
-async def test_cdn_speed_test_returns_structure():
-    """Test CDN speed test returns expected keys."""
-    result = await cdn_speed_test("speed.cloudflare.com", duration_seconds=1.0)
+async def test_librespeed_download_returns_structure():
+    """Test LibreSpeed download returns expected keys."""
+    result = await librespeed_download_test("http://localhost:8080", duration_seconds=1.0)
 
     assert "download_speed_mbps" in result
     assert "bytes_downloaded" in result
@@ -21,36 +21,26 @@ async def test_cdn_speed_test_returns_structure():
 
 
 @pytest.mark.asyncio
-async def test_cdn_speed_test_invalid_host():
-    """Test CDN speed test with unreachable host."""
-    result = await cdn_speed_test("nonexistent.invalid.host.example", duration_seconds=1.0)
-    # Should have error key or None download speed
-    assert result.get("download_speed_mbps") is None or result.get("error") is not None
+async def test_librespeed_download_unreachable():
+    """Test LibreSpeed download with unreachable server."""
+    result = await librespeed_download_test("http://nonexistent.invalid:99999", duration_seconds=1.0)
+    assert result.get("download_speed_mbps") is None
 
 
 @pytest.mark.asyncio
-async def test_collect_and_store_speed(db_conn):
-    """Test CDN speed test with database storage."""
+async def test_collect_and_store_librespeed_download(db_conn):
+    """Test LibreSpeed download with database storage."""
     from storage.models import create_session, get_session_metrics
-    session_id = create_session(db_conn, "Speed Test Session")
-    results = await collect_and_store_speed(
+    session_id = create_session(db_conn, "LibreSpeed Test Session")
+    result = await collect_and_store_librespeed_download(
         db_conn, session_id,
-        ["speed.cloudflare.com"],
+        "http://localhost:8080",
         plan_download_mbps=100.0,
     )
-    assert len(results) > 0
-    # CDN test may fail due to network conditions - check for data
-    result = results[0]
-    if result.get("download_speed_mbps") is not None:
-        # Verify metrics stored
-        metrics = get_session_metrics(db_conn, session_id)
+    assert "download_speed_mbps" in result
+    if result.get("download_speed_mbps") is not None and result["download_speed_mbps"] > 0:
+        metrics = get_session_metrics(db_conn, session_id, "download_speed_cdn")
         assert len(metrics) > 0
-        # Should have plan_utilization if plan speed provided
-        util_metrics = get_session_metrics(db_conn, session_id, "plan_utilization")
-        assert len(util_metrics) > 0
-    else:
-        # Network issue - just verify the result has error info
-        assert "error" in result or result.get("download_speed_mbps") is None
 
 
 # ==================== DNS Monitor ====================

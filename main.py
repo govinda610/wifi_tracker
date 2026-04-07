@@ -7,7 +7,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from storage.models import get_connection, create_session, get_session
+from storage.models import get_connection, create_session, get_session, list_sessions, stop_session
 from collector.scheduler import PingScheduler
 from collector.ping_monitor import collect_and_store_ping
 from api.routes import app, manager, setup_static_files
@@ -39,85 +39,235 @@ def load_config(config_path: str = "config.yaml") -> dict:
         return yaml.safe_load(f)
 
 
-async def broadcast_latest_metrics(conn, session_id: int) -> None:
+async def broadcast_latest_metrics(session_id: int) -> None:
     """Broadcast latest metrics to WebSocket clients."""
-    from storage.models import get_latest_metrics
+    from storage.models import get_connection, get_latest_metrics
 
-    metrics = get_latest_metrics(conn)
-    if metrics:
-        await manager.broadcast({
-            "type": "metrics_update",
-            "session_id": session_id,
-            "metrics": metrics,
-        })
+    conn = get_connection()
+    try:
+        metrics = get_latest_metrics(conn, session_id=session_id)
+        if metrics:
+            await manager.broadcast({
+                "type": "metrics_update",
+                "session_id": session_id,
+                "metrics": metrics,
+            })
+    finally:
+        conn.close()
 
 
-async def run_incident_detection(conn, session_id: int) -> None:
+async def run_incident_detection() -> None:
     """Run incident detection on recent metrics and send alerts."""
-    from storage.models import get_session_metrics
+    from datetime import timezone, timedelta
+
+    session_id = await _get_active_session_id()
+    if session_id is None:
+        return
+    from storage.models import get_connection, get_session_metrics, get_incidents
     from analysis.incident_detector import detect_incidents
     from alerts.notifier import AlertManager
 
-    config = load_config()
+    config = app.state.config
     alert_config = config.get("alerts", {})
     alert_manager = AlertManager(alert_config)
 
-    metrics = get_session_metrics(conn, session_id)
-    incidents = detect_incidents(metrics, conn=conn, session_id=session_id)
+    # Only look at metrics from the last 5 minutes to avoid reprocessing history
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
 
-    for incident in incidents:
-        alert_manager.send_alert(incident)
-        # Broadcast incident to dashboard
-        await manager.broadcast({
-            "type": "incident",
-            "session_id": session_id,
-            "incident": incident,
-        })
+    conn = get_connection()
+    try:
+        metrics = get_session_metrics(conn, session_id, since=cutoff)
+        if not metrics:
+            return  # No recent metrics to analyze
+
+        # Fetch recent incidents for deduplication (last 5 minutes)
+        recent_incidents = get_incidents(conn, session_id, limit=50)
+        recent_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        recent_types_and_targets = {
+            (inc.get("incident_type"), inc.get("target"))
+            for inc in recent_incidents
+            if inc.get("timestamp", "") >= recent_cutoff
+        }
+
+        incidents = detect_incidents(metrics, conn=conn, session_id=session_id)
+
+        for incident in incidents:
+            # Deduplicate: skip if same type was already recorded recently
+            key = (incident.get("type"), incident.get("target"))
+            if key in recent_types_and_targets:
+                continue
+
+            alert_manager.send_alert(incident)
+            # Broadcast incident to dashboard
+            await manager.broadcast({
+                "type": "incident",
+                "session_id": session_id,
+                "incident": incident,
+            })
+    finally:
+        conn.close()
+
+
+async def _get_active_session_id():
+    """Get the currently active session ID from app state.
+
+    Returns None if no session is active (e.g. after stop).
+
+    Acquires session_lock so we never read a stale ID while
+    create_new_session / stop_session_by_id is mid-transition.
+    """
+    from api.routes import app, session_lock
+    async with session_lock:
+        session_id = app.state.session_id
+        if session_id is None:
+            return None
+        return session_id
+
+
+async def _staggered_task(coro, delay_seconds: float = 0):
+    """Run a coroutine after a short delay to avoid thread pool saturation."""
+    if delay_seconds > 0:
+        await asyncio.sleep(delay_seconds)
+    await coro
 
 
 async def scheduled_ping_with_broadcast(
-    conn,
-    session_id: int,
     targets: list,
 ) -> None:
     """Scheduled ping collection that also broadcasts to WebSocket."""
-    await collect_and_store_ping(conn, session_id, targets)
-    await broadcast_latest_metrics(conn, session_id)
+    session_id = await _get_active_session_id()
+    if session_id is None:
+        return
+    conn = get_connection()
+    try:
+        await collect_and_store_ping(conn, session_id, targets)
+        await broadcast_latest_metrics(session_id)
+    finally:
+        conn.close()
 
 
-async def scheduled_dns_collection(conn, session_id: int, dns_servers: list) -> None:
+async def scheduled_dns_collection(dns_servers: list) -> None:
     """Scheduled DNS collection."""
+    session_id = await _get_active_session_id()
+    if session_id is None:
+        return
     from collector.dns_monitor import collect_and_store_dns
-    await collect_and_store_dns(conn, session_id, dns_servers)
-    await broadcast_latest_metrics(conn, session_id)
+    conn = get_connection()
+    try:
+        await collect_and_store_dns(conn, session_id, dns_servers)
+        await broadcast_latest_metrics(session_id)
+    finally:
+        conn.close()
 
 
-async def scheduled_cdn_speed(conn, session_id: int, cdn_hosts: list, plan_mbps: float) -> None:
-    """Scheduled CDN speed test."""
-    from collector.speed_tester import collect_and_store_speed
-    await collect_and_store_speed(conn, session_id, cdn_hosts, plan_mbps)
-    await broadcast_latest_metrics(conn, session_id)
+async def scheduled_librespeed_download(server_url: str, plan_mbps: float) -> None:
+    """Scheduled LibreSpeed download test."""
+    session_id = await _get_active_session_id()
+    if session_id is None:
+        return
+    from collector.librespeed_tester import collect_and_store_librespeed_download
+    conn = get_connection()
+    try:
+        await collect_and_store_librespeed_download(conn, session_id, server_url, plan_mbps)
+        await broadcast_latest_metrics(session_id)
+    finally:
+        conn.close()
 
 
-async def scheduled_bufferbloat(conn, session_id: int) -> None:
+async def scheduled_librespeed_upload(server_url: str, plan_mbps: float) -> None:
+    """Scheduled LibreSpeed upload test."""
+    session_id = await _get_active_session_id()
+    if session_id is None:
+        return
+    from collector.librespeed_tester import collect_and_store_librespeed_upload
+    conn = get_connection()
+    try:
+        await collect_and_store_librespeed_upload(conn, session_id, server_url, plan_mbps)
+        await broadcast_latest_metrics(session_id)
+    finally:
+        conn.close()
+
+
+async def scheduled_ookla(plan_dl: float, plan_ul: float) -> None:
+    """Scheduled Ookla ground-truth speed test."""
+    session_id = await _get_active_session_id()
+    if session_id is None:
+        return
+    from collector.speed_tester import collect_and_store_ookla
+    conn = get_connection()
+    try:
+        await collect_and_store_ookla(conn, session_id, plan_dl, plan_ul)
+        await broadcast_latest_metrics(session_id)
+    finally:
+        conn.close()
+
+
+async def scheduled_bufferbloat(librespeed_url: str) -> None:
     """Scheduled bufferbloat test."""
+    session_id = await _get_active_session_id()
+    if session_id is None:
+        return
     from collector.bufferbloat import collect_and_store_bufferbloat
-    await collect_and_store_bufferbloat(conn, session_id)
-    await broadcast_latest_metrics(conn, session_id)
+    conn = get_connection()
+    try:
+        await collect_and_store_bufferbloat(conn, session_id, librespeed_url=librespeed_url)
+        await broadcast_latest_metrics(session_id)
+    finally:
+        conn.close()
 
 
-async def scheduled_wifi_info(conn, session_id: int) -> None:
+async def scheduled_wifi_info() -> None:
     """Scheduled WiFi info collection."""
+    session_id = await _get_active_session_id()
+    if session_id is None:
+        return
     from collector.wifi_info import collect_and_store_wifi
-    await collect_and_store_wifi(conn, session_id)
-    await broadcast_latest_metrics(conn, session_id)
+    conn = get_connection()
+    try:
+        await collect_and_store_wifi(conn, session_id)
+        await broadcast_latest_metrics(session_id)
+    finally:
+        conn.close()
 
 
-async def scheduled_traceroute(conn, session_id: int, target: str) -> None:
+async def scheduled_traceroute(target: str) -> None:
     """Scheduled traceroute."""
+    session_id = await _get_active_session_id()
+    if session_id is None:
+        return
     from collector.traceroute import collect_and_store_traceroute
-    await collect_and_store_traceroute(conn, session_id, target)
-    await broadcast_latest_metrics(conn, session_id)
+    conn = get_connection()
+    try:
+        await collect_and_store_traceroute(conn, session_id, target)
+        await broadcast_latest_metrics(session_id)
+    finally:
+        conn.close()
+
+
+async def scheduled_device_scan() -> None:
+    """Scheduled device scan."""
+    session_id = await _get_active_session_id()
+    if session_id is None:
+        return
+    from collector.device_scanner import collect_and_store_devices
+    conn = get_connection()
+    try:
+        await collect_and_store_devices(conn, session_id)
+    finally:
+        conn.close()
+
+
+async def scheduled_traffic_sample(monitor) -> None:
+    """Scheduled traffic sample."""
+    session_id = await _get_active_session_id()
+    if session_id is None:
+        return
+    from collector.traffic_monitor import collect_and_store_traffic
+    conn = get_connection()
+    try:
+        await collect_and_store_traffic(conn, session_id, monitor)
+    finally:
+        conn.close()
 
 
 def check_and_migrate_schema(db_path: str):
@@ -248,6 +398,13 @@ async def main():
     setup_static_files(app)
     print("Web dashboard configured")
 
+    # Clean up any orphaned sessions from a previous crash
+    existing_sessions = list_sessions(conn)
+    for s in existing_sessions:
+        if s.get("status") == "RUNNING":
+            stop_session(conn, s["id"])
+            print(f"Recovered orphaned session: {s.get('name', s['id'])}")
+
     # Create initial session
     session_name = datetime.now().strftime("%b %d · %I:%M %p")
     session_id = create_session(conn, session_name)
@@ -269,7 +426,7 @@ async def main():
     ping_targets = targets.get("ping", [])
     scheduler.schedule_job(
         "ping_collection", ping_interval,
-        scheduled_ping_with_broadcast, conn, session_id, ping_targets,
+        scheduled_ping_with_broadcast, ping_targets,
     )
     print(f"Scheduled ping collection every {ping_interval}s")
 
@@ -279,25 +436,54 @@ async def main():
     if dns_servers:
         scheduler.schedule_job(
             "dns_collection", dns_interval,
-            scheduled_dns_collection, conn, session_id, dns_servers,
+            scheduled_dns_collection, dns_servers,
         )
         print(f"Scheduled DNS monitoring every {dns_interval}s")
 
-    # CDN speed test (every 5 min by default)
-    cdn_interval = monitoring.get("cdn_speed_test_interval_minutes", 5) * 60
-    cdn_hosts = targets.get("cdn_speed_hosts", [])
-    if cdn_hosts:
+    # LibreSpeed download test
+    librespeed_url = targets.get("librespeed_server_url", "")
+    plan_ul_mbps = config.get("plan", {}).get("upload_mbps", 100.0)
+    if librespeed_url:
+        dl_interval = monitoring.get("librespeed_download_interval_minutes",
+                          monitoring.get("cdn_speed_test_interval_minutes", 2)) * 60
         scheduler.schedule_job(
-            "cdn_speed", cdn_interval,
-            scheduled_cdn_speed, conn, session_id, cdn_hosts, plan_mbps,
+            "librespeed_download", dl_interval,
+            scheduled_librespeed_download, librespeed_url, plan_mbps,
         )
-        print(f"Scheduled CDN speed test every {cdn_interval}s")
+        print(f"Scheduled LibreSpeed download every {dl_interval}s")
+        # Run first download test after a short delay
+        asyncio.create_task(_staggered_task(scheduled_librespeed_download(librespeed_url, plan_mbps), 2))
+        print("Triggered initial LibreSpeed download test (staggered)")
+
+        # LibreSpeed upload test
+        ul_interval = monitoring.get("upload_test_interval_seconds", 120)
+        scheduler.schedule_job(
+            "librespeed_upload", ul_interval,
+            scheduled_librespeed_upload, librespeed_url, plan_ul_mbps,
+        )
+        print(f"Scheduled LibreSpeed upload every {ul_interval}s")
+        # Run first upload test after download finishes (staggered)
+        asyncio.create_task(_staggered_task(scheduled_librespeed_upload(librespeed_url, plan_ul_mbps), 15))
+        print("Triggered initial LibreSpeed upload test (staggered)")
+    else:
+        print("Warning: No librespeed_server_url configured, skipping LibreSpeed tests")
+
+    # Ookla ground-truth speed test (every 15 min by default)
+    ookla_interval = monitoring.get("ookla_speed_test_interval_minutes", 15) * 60
+    scheduler.schedule_job(
+        "ookla_speed_test", ookla_interval,
+        scheduled_ookla, plan_mbps, plan_ul_mbps,
+    )
+    print(f"Scheduled Ookla speed test every {ookla_interval}s")
+    # Run first Ookla test after LibreSpeed tests finish (staggered)
+    asyncio.create_task(_staggered_task(scheduled_ookla(plan_mbps, plan_ul_mbps), 30))
+    print("Triggered initial Ookla speed test (staggered)")
 
     # Bufferbloat (every 30 min by default)
     bloat_interval = monitoring.get("bufferbloat_interval_minutes", 30) * 60
     scheduler.schedule_job(
         "bufferbloat", bloat_interval,
-        scheduled_bufferbloat, conn, session_id,
+        scheduled_bufferbloat, librespeed_url,
     )
     print(f"Scheduled bufferbloat test every {bloat_interval}s")
 
@@ -305,7 +491,7 @@ async def main():
     wifi_interval = monitoring.get("wifi_scan_interval_minutes", 1) * 60
     scheduler.schedule_job(
         "wifi_info", wifi_interval,
-        scheduled_wifi_info, conn, session_id,
+        scheduled_wifi_info,
     )
     print(f"Scheduled WiFi info every {wifi_interval}s")
 
@@ -314,31 +500,29 @@ async def main():
     trace_target = targets.get("traceroute_target", "8.8.8.8")
     scheduler.schedule_job(
         "traceroute", trace_interval,
-        scheduled_traceroute, conn, session_id, trace_target,
+        scheduled_traceroute, trace_target,
     )
     print(f"Scheduled traceroute every {trace_interval}s")
 
     # Device scan (every 5 min)
-    from collector.device_scanner import collect_and_store_devices
     device_scan_interval = monitoring.get("device_scan_interval_minutes", 5) * 60
     scheduler.schedule_job(
         "device_scan",
         device_scan_interval,
-        collect_and_store_devices,
-        conn, session_id
+        scheduled_device_scan,
     )
-    # Run once at startup so dashboard isn't empty initially
-    asyncio.create_task(collect_and_store_devices(conn, session_id))
-    print(f"Scheduled device scan every {device_scan_interval}s and triggered initial scan")
+    # Run once at startup so dashboard isn't empty initially (staggered)
+    asyncio.create_task(_staggered_task(scheduled_device_scan(), 5))
+    print(f"Scheduled device scan every {device_scan_interval}s and triggered initial scan (staggered)")
 
     # Traffic sample (every 30 seconds)
-    from collector.traffic_monitor import TrafficMonitor, collect_and_store_traffic
+    from collector.traffic_monitor import TrafficMonitor
     traffic_monitor = TrafficMonitor()
     scheduler.schedule_job(
         "traffic_sample",
         30,
-        collect_and_store_traffic,
-        conn, session_id, traffic_monitor
+        scheduled_traffic_sample,
+        traffic_monitor,
     )
     print("Scheduled traffic monitoring every 30s")
 
@@ -346,7 +530,7 @@ async def main():
 
     scheduler.schedule_job(
         "incident_detection", 60,
-        run_incident_detection, conn, session_id,
+        run_incident_detection,
     )
     print("Scheduled incident detection every 60s")
 
@@ -382,6 +566,11 @@ async def main():
     try:
         await server.serve()
     finally:
+        # Mark current session as completed on clean shutdown
+        try:
+            stop_session(conn, session_id)
+        except Exception:
+            pass
         # Cleanup
         scheduler.stop()
         conn.close()

@@ -1,6 +1,8 @@
 """FastAPI routes for WiFi Doctor."""
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+import asyncio
+import os
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
@@ -23,6 +25,10 @@ from analysis.analytics import (
     get_full_stats, detect_patterns, compute_correlations,
     detect_anomalies, compare_sessions, generate_forensic_summary,
 )
+from collector.wifi_mapper import WiFiMapper
+
+# WiFi Mapper instance
+wifi_mapper = WiFiMapper()
 
 
 # Pydantic models
@@ -74,6 +80,12 @@ class ConnectionManager:
 
 manager = ConnectionManager()
 
+# Lock to prevent race condition between session creation and scheduled jobs.
+# Both create_new_session (async) and _get_active_session_id (in main.py)
+# acquire this lock so a scheduled job never reads a stale session ID
+# while a session transition is in progress.
+session_lock = asyncio.Lock()
+
 
 def get_auto_session_name() -> str:
     """Generate auto session name from current timestamp."""
@@ -81,21 +93,49 @@ def get_auto_session_name() -> str:
 
 
 # Routes
+@app.get("/api/config/plan")
+def get_plan_config():
+    """Get plan speed configuration."""
+    plan = app.state.config.get("plan", {})
+    return {
+        "download_mbps": plan.get("download_mbps", 100),
+        "upload_mbps": plan.get("upload_mbps", 100),
+    }
+
+
+
 @app.post("/api/sessions", response_model=SessionResponse)
-def create_new_session(session: SessionCreate):
-    """Create a new monitoring session."""
-    conn = get_connection()
-    try:
-        name = session.name or get_auto_session_name()
-        session_id = create_session(conn, name)
+async def create_new_session(session: SessionCreate):
+    """Create a new monitoring session.
 
-        session_data = get_session(conn, session_id)
-        if not session_data:
-            raise HTTPException(status_code=500, detail="Failed to create session")
+    Auto-stops any currently running session first, then updates
+    app.state.session_id so the scheduler writes to the new session.
 
-        return session_data
-    finally:
-        conn.close()
+    The session_lock ensures no scheduled job reads a stale session ID
+    during the transition.
+    """
+    async with session_lock:
+        conn = get_connection()
+        try:
+            # Auto-stop any previous running session
+            existing = list_sessions(conn)
+            for s in existing:
+                if s.get("status") == "RUNNING":
+                    stop_session(conn, s["id"])
+
+            name = session.name or get_auto_session_name()
+            session_id = create_session(conn, name)
+
+            # Update app.state so scheduler writes to this new session
+            app.state.session_id = session_id
+
+            session_data = get_session(conn, session_id)
+            if not session_data:
+                raise HTTPException(status_code=500, detail="Failed to create session")
+
+            return session_data
+        finally:
+            conn.close()
 
 
 @app.get("/api/sessions", response_model=List[SessionResponse])
@@ -123,17 +163,21 @@ def get_session_by_id(session_id: int):
 
 
 @app.post("/api/sessions/{session_id}/stop", response_model=SessionResponse)
-def stop_session_by_id(session_id: int):
+async def stop_session_by_id(session_id: int):
     """Stop a running session."""
-    conn = get_connection()
-    try:
-        stop_session(conn, session_id)
-        session = get_session(conn, session_id)
-        if not session:
-            raise HTTPException(status_code=404, detail="Session not found")
-        return session
-    finally:
-        conn.close()
+    async with session_lock:
+        conn = get_connection()
+        try:
+            stop_session(conn, session_id)
+            # Clear active session if this was it
+            if app.state.session_id == session_id:
+                app.state.session_id = None
+            session = get_session(conn, session_id)
+            if not session:
+                raise HTTPException(status_code=404, detail="Session not found")
+            return session
+        finally:
+            conn.close()
 
 
 @app.get("/api/sessions/{session_id}/metrics", response_model=List[MetricResponse])
@@ -385,6 +429,43 @@ async def get_forensic_timeline(session_id: int):
         return {"timeline": build_forensic_timeline(metrics, incidents)}
     finally:
         conn.close()
+
+
+# --- WiFi Signal Map Endpoints ---
+
+@app.post("/api/wifi-map/upload-floor-plan")
+async def upload_floor_plan(file: UploadFile = File(...)):
+    """Upload a floor plan image."""
+    upload_dir = os.path.join("data", "floor_plans")
+    os.makedirs(upload_dir, exist_ok=True)
+    
+    file_path = os.path.join(upload_dir, file.filename)
+    with open(file_path, "wb") as f:
+        content = await file.read()
+        f.write(content)
+    
+    wifi_mapper.set_floor_plan(file_path)
+    return {"status": "ok", "path": file_path}
+
+@app.post("/api/wifi-map/sample")
+async def take_sample(x: float, y: float):
+    """Take a WiFi signal sample at (x, y) on the floor plan."""
+    sample = await wifi_mapper.sample_at_location(x, y)
+    return sample
+
+@app.get("/api/wifi-map/samples")
+async def get_samples():
+    """Get all WiFi map samples."""
+    return {
+        "floor_plan": wifi_mapper.floor_plan_path,
+        "samples": wifi_mapper.get_samples(),
+    }
+
+@app.delete("/api/wifi-map/samples")
+async def clear_samples():
+    """Clear all WiFi map samples."""
+    wifi_mapper.clear_samples()
+    return {"status": "cleared"}
 
 
 # Serve static files (will be mounted in main.py)

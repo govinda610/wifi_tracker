@@ -2,13 +2,14 @@
 
 monitoring:
   ping_interval_seconds: 30
-  cdn_speed_test_interval_minutes: 5
-  speed_test_pool_interval_minutes: 2
-  ookla_speed_test_interval_minutes: 15
+  librespeed_download_interval_minutes: 2      # LibreSpeed download (every 2 min)
+  upload_test_interval_seconds: 120    # LibreSpeed upload (new)
+  ookla_speed_test_interval_minutes: 15    # Ookla ground truth (was ookla_speed_test_interval_minutes)
   dns_check_interval_minutes: 5
   traceroute_interval_minutes: 15
   bufferbloat_interval_minutes: 30
   wifi_scan_interval_minutes: 1
+  device_scan_interval_minutes: 5
 
 targets:
   ping:
@@ -17,20 +18,9 @@ targets:
     - name: "Cloudflare"
       host: "1.1.1.1"
     - name: "Home Router"
-      host: "auto"  # Auto-detect gateway IP
-  cdn_speed_hosts:
-    - "speed.cloudflare.com"
-    - "releases.ubuntu.com"
-  speed_test_pool:
-    - name: "Cloudflare (US-East)"
-      download_url: "speed.cloudflare.com"
-      upload_url: "speed.cloudflare.com"
-    - name: "Hetzner (Germany)"
-      download_url: "https://nbg1-speed.hetzner.com/100MB.bin"
-    - name: "OVH (France)"
-      download_url: "https://proof.ovh.net/files/100Mb.dat"
-  ookla_server_rotation: true
-  ookla_server_count: 5
+      host: "auto"
+  # LibreSpeed backend (deployed on VPS, behind nginx with Basic Auth)
+  librespeed_server_url: "https://username:REDACTED_PASSWORD@YOUR_VPS_IP/speedtest"
   dns_servers:
     - name: "ISP Default"
       host: "auto"

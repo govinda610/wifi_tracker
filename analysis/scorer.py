@@ -93,6 +93,7 @@ METRIC_TO_THRESHOLD_KEY = {
     "download_speed_cdn": "download",
     "download_speed_ookla": "download",
     "upload_speed_ookla": "upload",
+    "upload_speed_cdn": "upload",
     "bufferbloat_delta": "bloat",
     "dns_resolution_time": "dns",
 }

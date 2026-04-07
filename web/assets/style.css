@@ -513,6 +513,22 @@ body {
 .btn-stop { background: var(--accent-danger); color: white; }
 .btn-report { background: var(--bg-card-elevated); color: var(--text-primary); }
 
+.btn-outline {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+}
+.btn-outline:hover {
+    background: var(--bg-card-elevated);
+    color: var(--text-primary);
+    border-color: var(--text-muted);
+}
+.btn-sm {
+    padding: 4px 12px;
+    font-size: 12px;
+    height: auto;
+}
+
 .select-sm {
     background: var(--bg-input);
     color: var(--text-primary);
@@ -640,6 +656,61 @@ body {
     font-style: italic;
 }
 
+/* Chart Expand Button */
+.btn-expand {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s ease;
+    padding: 0;
+}
+.btn-expand:hover {
+    background: var(--bg-card-elevated);
+    color: var(--text-primary);
+    border-color: var(--text-muted);
+}
+.btn-expand svg { width: 14px; height: 14px; }
+
+/* Expanded Chart (full-screen overlay) */
+.chart-card.expanded {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1000;
+    margin: 0;
+    border-radius: 0;
+    padding: 24px 32px;
+    background: var(--bg-body);
+    overflow-y: auto;
+    touch-action: manipulation;
+    transform: translateZ(0);
+}
+.chart-card.expanded .chart-container {
+    height: calc(100vh - 160px) !important;
+}
+.chart-card.expanded .btn-expand .icon-maximize { display: none; }
+.chart-card.expanded .btn-expand .icon-minimize { display: block; }
+.btn-expand .icon-minimize { display: none; }
+
+/* Chart overlay backdrop */
+.chart-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.5);
+    z-index: 999;
+}
+.chart-overlay.active { display: block; }
+
 /* Sparklines */
 .sparkline-container {
     height: 24px;
@@ -686,3 +757,44 @@ body {
 @media (max-width: 480px) {
     .health-gauges { grid-template-columns: 1fr; }
 }
+
+/* WiFi Map Styles */
+.wifi-map-container {
+    position: relative;
+    min-height: 300px;
+    background: var(--bg-card-elevated);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    margin-top: 12px;
+}
+.floor-plan-img {
+    width: 100%;
+    display: block;
+}
+.wifi-heatmap-overlay {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+}
+.placeholder-text {
+    padding: 40px;
+    text-align: center;
+    color: var(--text-muted);
+}
+.stats-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+.stats-table th {
+    text-align: left;
+    padding: 8px;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border);
+}
+.stats-table td {
+    padding: 8px;
+    border-bottom: 1px solid var(--border);
+}
+.status-value-muted { color: var(--text-muted); }
