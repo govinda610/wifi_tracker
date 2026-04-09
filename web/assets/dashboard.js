@@ -324,14 +324,41 @@ function updateAllCharts() {
         let labels = [];
 
         if (def.multiTarget) {
+            // Build a shared sorted label set from ALL targets' timestamps
+            const allTimestamps = new Set();
+            targets.forEach(target => {
+                metricsByTarget[target]
+                    .filter(m => def.metricTypes.includes(m.metric_type))
+                    .forEach(m => allTimestamps.add(new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })));
+            });
+            // Sort by original timestamp order
+            const tsToTime = new Map();
+            targets.forEach(target => {
+                metricsByTarget[target]
+                    .filter(m => def.metricTypes.includes(m.metric_type))
+                    .forEach(m => {
+                        const ts = m.timestamp;
+                        const time = new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                        if (!tsToTime.has(time)) tsToTime.set(time, ts);
+                    });
+            });
+            labels = [...allTimestamps].sort((a, b) => {
+                const ta = tsToTime.get(a) || '';
+                const tb = tsToTime.get(b) || '';
+                return ta.localeCompare(tb);
+            });
+
             datasets = targets.map((target, idx) => {
                 const metrics = metricsByTarget[target].filter(m => def.metricTypes.includes(m.metric_type));
-                if (idx === 0) labels = metrics.map(m => new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-                
+                // Map each target's data to shared labels
+                const valueMap = new Map(metrics.map(m => [
+                    new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                    m.value
+                ]));
                 const color = SERIES_COLORS[idx % SERIES_COLORS.length];
                 return {
                     label: target,
-                    data: metrics.map(m => m.value),
+                    data: labels.map(l => valueMap.has(l) ? valueMap.get(l) : null),
                     borderColor: color,
                     _originalColor: color,
                     backgroundColor: def.gradient ? createGradient(chart.ctx, chart.chartArea, color) : color + '20',
@@ -339,12 +366,14 @@ function updateAllCharts() {
                     tension: 0.3,
                     pointRadius: 0,
                     pointHoverRadius: 6,
-                    fill: !!def.gradient
+                    fill: !!def.gradient,
+                    spanGaps: true
                 };
             });
         } else if (def.dualLine) {
             const relevantMetrics = Object.values(metricsByTarget).flat()
-                .filter(m => def.metricTypes.includes(m.metric_type));
+                .filter(m => def.metricTypes.includes(m.metric_type))
+                .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
             labels = [...new Set(relevantMetrics.map(m => new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })))].slice(-100);
 
             datasets = def.metricTypes.map((type, idx) => {
@@ -535,10 +564,12 @@ function updateStatusCards() {
     const speedMetrics = allMetrics.filter(m => m.metric_type === 'download_speed_cdn');
     if (speedMetrics.length > 0) {
         const latestSpeed = speedMetrics[speedMetrics.length - 1].value;
+        const planSpeed = planConfig.download_mbps || 100;
+        const speedClass = latestSpeed >= planSpeed * 0.5 ? 'status-value-good' : latestSpeed >= planSpeed * 0.25 ? 'status-value-warn' : 'status-value-bad';
         cards += `
             <div class="status-card" style="border-left-color: var(--accent-secondary)">
                 <div class="status-label">Download Speed</div>
-                <div class="status-value status-value-good">${latestSpeed.toFixed(1)} <span style="font-size:12px;font-weight:400;color:var(--text-muted)">Mbps</span></div>
+                <div class="status-value ${speedClass}">${latestSpeed.toFixed(1)} <span style="font-size:12px;font-weight:400;color:var(--text-muted)">Mbps</span></div>
                 <div id="sparkline-speed" class="sparkline-container"></div>
             </div>`;
     }
@@ -818,9 +849,13 @@ function connectWebSocket() {
             showIncidentBanner(data.incident);
         }
     };
-    websocket.onopen = () => { wsReconnectAttempts = 0; };
+    websocket.onopen = () => {
+        wsReconnectAttempts = 0;
+        document.querySelectorAll('#connectionDot, #connectionDotDesktop').forEach(d => d.classList.add('connected'));
+    };
     websocket.onerror = () => { websocket.close(); };
     websocket.onclose = () => {
+        document.querySelectorAll('#connectionDot, #connectionDotDesktop').forEach(d => d.classList.remove('connected'));
         const delay = Math.min(5000 * Math.pow(2, wsReconnectAttempts), 60000);
         wsReconnectAttempts++;
         setTimeout(connectWebSocket, delay);

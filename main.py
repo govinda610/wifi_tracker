@@ -440,6 +440,9 @@ async def main():
             scheduled_dns_collection, dns_servers,
         )
         print(f"Scheduled DNS monitoring every {dns_interval}s")
+        # Run initial DNS test (staggered)
+        asyncio.create_task(_staggered_task(scheduled_dns_collection(dns_servers), 5))
+        print("Triggered initial DNS test (staggered)")
 
     # LibreSpeed download test
     librespeed_url = os.environ.get("LIBRESPEED_SERVER_URL", targets.get("librespeed_server_url", ""))
@@ -469,12 +472,17 @@ async def main():
     print("Triggered initial Ookla speed test (staggered)")
 
     # Bufferbloat (every 30 min by default)
-    bloat_interval = monitoring.get("bufferbloat_interval_minutes", 30) * 60
-    scheduler.schedule_job(
-        "bufferbloat", bloat_interval,
-        scheduled_bufferbloat, librespeed_url,
-    )
-    print(f"Scheduled bufferbloat test every {bloat_interval}s")
+    if librespeed_url:
+        bloat_interval = monitoring.get("bufferbloat_interval_minutes", 30) * 60
+        scheduler.schedule_job(
+            "bufferbloat", bloat_interval,
+            scheduled_bufferbloat, librespeed_url,
+        )
+        print(f"Scheduled bufferbloat test every {bloat_interval}s")
+        # Run initial bufferbloat test (staggered)
+        asyncio.create_task(_staggered_task(scheduled_bufferbloat(librespeed_url), 60))
+    else:
+        print("Warning: No librespeed_server_url configured, skipping bufferbloat tests")
 
     # WiFi info (every 1 min by default)
     wifi_interval = monitoring.get("wifi_scan_interval_minutes", 1) * 60

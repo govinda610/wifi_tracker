@@ -1,71 +1,118 @@
-"""Speed test collectors — Ookla full speed test.
+"""Speed test collector — Official Ookla CLI binary.
 
-The primary frequent speed tester is now collector/librespeed_tester.py,
-which runs against a self-hosted LibreSpeed backend every 60 seconds.
+Uses the official Ookla speedtest CLI binary (same engine as speedtest.net)
+for accurate ground-truth speed measurements. Runs every 15 minutes.
 
-This module retains the Ookla speed test, which runs less frequently
-(every 15 min) to provide ground-truth calibration readings.
+The official binary is far more accurate than the abandoned Python
+`speedtest-cli` package, which has known bugs with server rotation
+and severely underreports upload speeds.
 """
 
 import asyncio
-import time
+import json
+import logging
+import subprocess
+import shutil
 from typing import Dict, Any, Optional
 
-_ookla_server_index = 0  # Module-level rotation counter
+logger = logging.getLogger(__name__)
 
 
-async def ookla_speed_test(rotate_servers: bool = True, server_count: int = 5) -> Dict[str, Any]:
-    """Full Ookla speed test with server rotation.
+def _find_speedtest_binary() -> Optional[str]:
+    """Find the official Ookla speedtest binary on the system."""
+    # Check common locations
+    for path in [
+        "/opt/homebrew/bin/speedtest",
+        "/usr/local/bin/speedtest",
+        "/usr/bin/speedtest",
+    ]:
+        if shutil.which(path):
+            return path
+    # Fall back to PATH lookup
+    return shutil.which("speedtest")
+
+
+def _run_ookla_test() -> Dict[str, Any]:
+    """Run the official Ookla speedtest CLI and parse JSON output.
 
     Returns:
-        Dict with download_speed_mbps, upload_speed_mbps, ping_ms, server, jitter_ms
+        Dict with download_speed_mbps, upload_speed_mbps, ping_ms,
+        jitter_ms, packet_loss, server info, etc.
     """
-    global _ookla_server_index
+    binary = _find_speedtest_binary()
+    if not binary:
+        return {
+            "download_speed_mbps": None,
+            "upload_speed_mbps": None,
+            "ping_ms": None,
+            "error": "Ookla speedtest binary not found. Install with: brew tap teamookla/speedtest && brew install speedtest",
+        }
 
-    def do_test():
-        global _ookla_server_index
-        try:
-            import speedtest
-            s = speedtest.Speedtest()
+    try:
+        result = subprocess.run(
+            [binary, "--accept-license", "--accept-gdpr", "--format=json", "-p", "no"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
 
-            if rotate_servers:
-                servers = s.get_servers()
-                all_servers = [srv for sublist in servers.values() for srv in sublist]
-                all_servers.sort(key=lambda x: x.get('d', 9999))
-                top_servers = all_servers[:server_count]
-
-                if top_servers:
-                    chosen = top_servers[_ookla_server_index % len(top_servers)]
-                    _ookla_server_index += 1
-                    s.get_best_server(servers={chosen['id']: [chosen]})
-                else:
-                    s.get_best_server()
-            else:
-                s.get_best_server()
-
-            download = s.download()
-            upload = s.upload()
-            ping = s.results.ping
-
-            return {
-                "download_speed_mbps": round(download / 1_000_000, 2),
-                "upload_speed_mbps": round(upload / 1_000_000, 2),
-                "ping_ms": round(ping, 2),
-                "server": s.results.server.get("sponsor", "Unknown"),
-                "server_id": s.results.server.get("id"),
-                "jitter_ms": None,
-            }
-        except Exception as e:
+        if result.returncode != 0:
+            stderr = result.stderr.strip()
+            logger.error("Ookla CLI failed (exit %d): %s", result.returncode, stderr)
             return {
                 "download_speed_mbps": None,
                 "upload_speed_mbps": None,
                 "ping_ms": None,
-                "server": None,
-                "jitter_ms": None,
-                "error": str(e),
+                "error": f"Ookla CLI exit code {result.returncode}: {stderr[:200]}",
             }
 
-    return await asyncio.to_thread(do_test)
+        data = json.loads(result.stdout)
+
+        # bandwidth is in bytes/sec — convert to Mbps
+        dl_bandwidth = data.get("download", {}).get("bandwidth", 0)
+        ul_bandwidth = data.get("upload", {}).get("bandwidth", 0)
+        ping_info = data.get("ping", {})
+        packet_loss = data.get("packetLoss", 0)
+        server_info = data.get("server", {})
+
+        return {
+            "download_speed_mbps": round(dl_bandwidth * 8 / 1_000_000, 2) if dl_bandwidth else None,
+            "upload_speed_mbps": round(ul_bandwidth * 8 / 1_000_000, 2) if ul_bandwidth else None,
+            "ping_ms": round(ping_info.get("latency", 0), 2),
+            "jitter_ms": round(ping_info.get("jitter", 0), 2),
+            "packet_loss": packet_loss,
+            "server": server_info.get("name", "Unknown"),
+            "server_id": server_info.get("id"),
+            "server_location": server_info.get("location", ""),
+            "result_url": data.get("result", {}).get("url", ""),
+        }
+
+    except subprocess.TimeoutExpired:
+        return {
+            "download_speed_mbps": None,
+            "upload_speed_mbps": None,
+            "ping_ms": None,
+            "error": "Ookla CLI timed out after 120s",
+        }
+    except json.JSONDecodeError as e:
+        return {
+            "download_speed_mbps": None,
+            "upload_speed_mbps": None,
+            "ping_ms": None,
+            "error": f"Failed to parse Ookla output: {e}",
+        }
+    except Exception as e:
+        return {
+            "download_speed_mbps": None,
+            "upload_speed_mbps": None,
+            "ping_ms": None,
+            "error": str(e),
+        }
+
+
+async def ookla_speed_test() -> Dict[str, Any]:
+    """Run Ookla speed test in a thread to avoid blocking the event loop."""
+    return await asyncio.to_thread(_run_ookla_test)
 
 
 async def collect_and_store_ookla(
@@ -81,7 +128,7 @@ async def collect_and_store_ookla(
     """
     from storage.models import insert_metric
 
-    result = await ookla_speed_test(rotate_servers=True, server_count=5)
+    result = await ookla_speed_test()
 
     if result.get("download_speed_mbps") is not None:
         insert_metric(
@@ -99,6 +146,17 @@ async def collect_and_store_ookla(
         insert_metric(
             conn, session_id, "ping_rtt",
             "Ookla Server", result["ping_ms"], "ms",
+        )
+
+    if result.get("error"):
+        logger.warning("Ookla speed test error: %s", result["error"])
+    else:
+        logger.info(
+            "Ookla: DL=%.1f Mbps, UL=%.1f Mbps, Ping=%.1f ms, Server=%s",
+            result.get("download_speed_mbps", 0),
+            result.get("upload_speed_mbps", 0),
+            result.get("ping_ms", 0),
+            result.get("server", "Unknown"),
         )
 
     return result

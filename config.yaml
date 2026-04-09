@@ -3,8 +3,7 @@
 monitoring:
   ping_interval_seconds: 30
   librespeed_download_interval_minutes: 2      # LibreSpeed download (every 2 min)
-  upload_test_interval_seconds: 120    # LibreSpeed upload (new)
-  ookla_speed_test_interval_minutes: 15    # Ookla ground truth (was ookla_speed_test_interval_minutes)
+  ookla_speed_test_interval_minutes: 15    # Ookla ground truth
   dns_check_interval_minutes: 5
   traceroute_interval_minutes: 15
   bufferbloat_interval_minutes: 30

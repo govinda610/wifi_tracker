@@ -1,55 +1,66 @@
-"""Tests for speed tester collector."""
+"""Tests for speed tester collector — Official Ookla CLI."""
 
+import json
 import pytest
 from unittest.mock import patch, MagicMock
-from collector.speed_tester import ookla_speed_test
+from collector.speed_tester import ookla_speed_test, _find_speedtest_binary
 
 
 @pytest.mark.asyncio
 async def test_ookla_speed_test_structure():
-    """Test Ookla speed test returns proper structure."""
-    mock_speedtest = MagicMock()
+    """Test Ookla speed test returns proper structure from CLI JSON output."""
+    mock_output = json.dumps({
+        "type": "result",
+        "ping": {"jitter": 1.5, "latency": 25.3},
+        "download": {"bandwidth": 11_500_000},  # 92 Mbps
+        "upload": {"bandwidth": 6_250_000},      # 50 Mbps
+        "packetLoss": 0,
+        "server": {"name": "Test ISP", "id": 1234, "location": "TestCity"},
+        "result": {"url": "https://www.speedtest.net/result/c/test123"},
+    })
 
-    # Configure the Speedtest instance
-    mock_instance = mock_speedtest.Speedtest.return_value
+    mock_proc = MagicMock()
+    mock_proc.returncode = 0
+    mock_proc.stdout = mock_output
+    mock_proc.stderr = ""
 
-    # get_best_server returns the chosen server
-    mock_instance.get_best_server.return_value = None
+    with patch("collector.speed_tester._find_speedtest_binary", return_value="/usr/local/bin/speedtest"), \
+         patch("subprocess.run", return_value=mock_proc):
+        result = await ookla_speed_test()
 
-    # download/upload return raw bytes-per-second values
-    mock_instance.download.return_value = 100_500_000  # ~100.5 Mbps
-    mock_instance.upload.return_value = 50_200_000  # ~50.2 Mbps
-
-    # results attributes
-    mock_instance.results.ping = 15.5
-    mock_instance.results.server = {"sponsor": "Test ISP", "id": 1234}
-
-    with patch.dict("sys.modules", {"speedtest": mock_speedtest}):
-        result = await ookla_speed_test(rotate_servers=False)
-
-    assert "download_speed_mbps" in result
-    assert "upload_speed_mbps" in result
-    assert "ping_ms" in result
-    assert result["download_speed_mbps"] == pytest.approx(100.5, abs=0.01)
-    assert result["upload_speed_mbps"] == pytest.approx(50.2, abs=0.01)
-    assert result["ping_ms"] == 15.5
+    assert result["download_speed_mbps"] == pytest.approx(92.0, abs=0.1)
+    assert result["upload_speed_mbps"] == pytest.approx(50.0, abs=0.1)
+    assert result["ping_ms"] == 25.3
+    assert result["jitter_ms"] == 1.5
+    assert result["packet_loss"] == 0
     assert result["server"] == "Test ISP"
     assert result["server_id"] == 1234
-    assert result["jitter_ms"] is None
+    assert result["result_url"] == "https://www.speedtest.net/result/c/test123"
 
 
 @pytest.mark.asyncio
 async def test_ookla_speed_test_error_handling():
     """Test Ookla speed test returns error dict on failure."""
-    mock_speedtest = MagicMock()
-    mock_speedtest.Speedtest.side_effect = Exception("Network unavailable")
+    mock_proc = MagicMock()
+    mock_proc.returncode = 1
+    mock_proc.stdout = ""
+    mock_proc.stderr = "ConfigurationError: Unable to connect"
 
-    with patch.dict("sys.modules", {"speedtest": mock_speedtest}):
-        result = await ookla_speed_test(rotate_servers=False)
+    with patch("collector.speed_tester._find_speedtest_binary", return_value="/usr/local/bin/speedtest"), \
+         patch("subprocess.run", return_value=mock_proc):
+        result = await ookla_speed_test()
 
     assert result["download_speed_mbps"] is None
     assert result["upload_speed_mbps"] is None
     assert result["ping_ms"] is None
-    assert result["server"] is None
     assert "error" in result
-    assert "Network unavailable" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_ookla_binary_not_found():
+    """Test graceful handling when speedtest binary is not installed."""
+    with patch("collector.speed_tester._find_speedtest_binary", return_value=None):
+        result = await ookla_speed_test()
+
+    assert result["download_speed_mbps"] is None
+    assert "not found" in result["error"]

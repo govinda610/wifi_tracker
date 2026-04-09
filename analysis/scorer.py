@@ -27,7 +27,7 @@ SCORE_CATEGORIES = {
     },
     "video_calls": {
         "label": "Video Calls (Teams/Zoom)",
-        "metrics": ["jitter", "packet_loss", "upload_speed_cdn", "upload_speed_ookla"],
+        "metrics": ["jitter", "packet_loss", "upload_speed_cdn"],
         "weights": [0.45, 0.35, 0.20],
         "thresholds": {
             "A": {"jitter": 10, "loss": 0.1, "upload": 5},
@@ -107,15 +107,32 @@ def _get_metric_average(metrics: List[Dict[str, Any]], metric_type: str) -> Opti
     return sum(values) / len(values)
 
 
+# Metrics where higher values are better (speeds, utilization)
+HIGHER_IS_BETTER = {"download", "upload"}
+
+
 def _score_single_metric(avg_value: float, threshold_key: str, thresholds: Dict) -> str:
-    """Score a single metric against thresholds, returning a grade A-F."""
+    """Score a single metric against thresholds, returning a grade A-F.
+
+    For "lower is better" metrics (ping, jitter, loss, dns, bloat):
+      grade A if avg_value <= threshold
+    For "higher is better" metrics (download, upload):
+      grade A if avg_value >= threshold
+    """
+    higher = threshold_key in HIGHER_IS_BETTER
     for grade in ["A", "B", "C", "D"]:
         grade_thresholds = thresholds.get(grade, {})
         if not grade_thresholds:
             continue
         threshold_val = grade_thresholds.get(threshold_key)
-        if threshold_val is not None and avg_value <= threshold_val:
-            return grade
+        if threshold_val is None:
+            continue
+        if higher:
+            if avg_value >= threshold_val:
+                return grade
+        else:
+            if avg_value <= threshold_val:
+                return grade
     return "F"
 
 
@@ -166,12 +183,9 @@ def calculate_grade(
         }
 
     # Calculate overall grade (worst individual grade determines overall)
-    grade_order = ["A", "B", "C", "D", "F"]
-    overall_grade = "F"
-    for grade in grade_order:
-        if grade in scores.values():
-            overall_grade = grade
-            break
+    grade_rank = {"A": 0, "B": 1, "C": 2, "D": 3, "F": 4}
+    valid_grades = [g for g in scores.values() if g is not None]
+    overall_grade = max(valid_grades, key=lambda g: grade_rank.get(g, 4)) if valid_grades else "F"
 
     explanation = config["grade_explanation"].get(overall_grade, "No data available")
 

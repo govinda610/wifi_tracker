@@ -63,14 +63,6 @@ def _all_targets_failed(metrics: List[Dict[str, Any]], consecutive: int = 3) -> 
     return True
 
 
-def _below_plan_percent(metrics: List[Dict[str, Any]], percent: float, plan_mbps: float) -> bool:
-    for m in metrics:
-        if m.get("value") is not None:
-            if m["value"] < (plan_mbps * (percent / 100.0)):
-                return True
-    return False
-
-
 _DEFAULT_THRESHOLDS = {
     "packet_loss_percent": 2.0,
     "ping_ms": 150.0,
