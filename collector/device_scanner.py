@@ -664,7 +664,7 @@ async def scan_network(cidr: str = None, timeout: float = 3.0) -> list:
     return await asyncio.to_thread(do_scan)
 
 
-async def collect_and_store_devices(conn, session_id: str):
+async def collect_and_store_devices(conn, session_id: int):
     """Scan network and store discovered devices."""
     from storage.models import store_device
     

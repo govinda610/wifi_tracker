@@ -48,7 +48,7 @@ async def librespeed_download_test(
             base = server_url.rstrip("/")
             download_url = f"{base}/backend/garbage.php"
 
-            with httpx.Client(verify=False, timeout=60, follow_redirects=True) as client:
+            with httpx.Client(verify=True, timeout=60, follow_redirects=True) as client:
                 # Warmup: establish TLS connection on all parallel streams
                 for _ in range(PARALLEL_CONNECTIONS):
                     client.get(f"{download_url}?ckSize={WARMUP_CHUNK_MB}")
@@ -153,7 +153,7 @@ async def librespeed_upload_test(
 
             payload = os.urandom(UPLOAD_PAYLOAD_SIZE)
 
-            with httpx.Client(verify=False, timeout=30, follow_redirects=True) as client:
+            with httpx.Client(verify=True, timeout=30, follow_redirects=True) as client:
                 total_bytes = 0
                 start = time.monotonic()
 

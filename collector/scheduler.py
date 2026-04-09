@@ -1,11 +1,14 @@
 """Scheduler for periodic metric collection."""
 
 import asyncio
+import logging
 import os
-from typing import Callable, Optional, Any
+from typing import Callable, Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
+
+logger = logging.getLogger(__name__)
 
 
 class PingScheduler:
@@ -23,7 +26,7 @@ class PingScheduler:
     def stop(self) -> None:
         """Stop the scheduler."""
         if self.scheduler.running:
-            self.scheduler.shutdown(wait=False)
+            self.scheduler.shutdown(wait=True)
 
     def schedule_job(
         self,
@@ -35,7 +38,10 @@ class PingScheduler:
     ) -> None:
         """Schedule a periodic job."""
         async def wrapped():
-            await func(*args, **kwargs)
+            try:
+                await func(*args, **kwargs)
+            except Exception:
+                logger.exception("Scheduled job '%s' failed", job_id)
 
         self.scheduler.add_job(
             wrapped,

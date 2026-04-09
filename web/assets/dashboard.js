@@ -1,5 +1,13 @@
 // WiFi Doctor Dashboard - Main JavaScript
 
+// HTML escape helper — prevents XSS when inserting dynamic data
+function esc(s) {
+    if (s == null) return '';
+    const d = document.createElement('div');
+    d.textContent = String(s);
+    return d.innerHTML;
+}
+
 let currentSessionId = null;
 let metricsByTarget = {};
 let allMetricsByTarget = {};  // Full un-truncated data
@@ -554,7 +562,7 @@ function updateStatusCards() {
 
         cards += `
             <div class="status-card">
-                <div class="status-label">${target}</div>
+                <div class="status-label">${esc(target)}</div>
                 <div class="status-value ${pingClass}">${latestPing !== null ? latestPing.toFixed(1) : '--'} <span style="font-size:12px;font-weight:400;color:var(--text-muted)">ms</span></div>
                 <div id="sparkline-${target.replace(/\./g, '-')}" class="sparkline-container"></div>
             </div>`;
@@ -691,10 +699,10 @@ function renderDeviceList(devices) {
             </tr></thead>
             <tbody>${devices.map(d => `
                 <tr>
-                    <td>${d.ip_address || '--'}</td>
-                    <td><code>${d.mac_address}</code></td>
-                    <td>${d.hostname || '--'}</td>
-                    <td>${d.vendor || 'Unknown'}</td>
+                    <td>${esc(d.ip_address) || '--'}</td>
+                    <td><code>${esc(d.mac_address)}</code></td>
+                    <td>${esc(d.hostname) || '--'}</td>
+                    <td>${esc(d.vendor) || 'Unknown'}</td>
                     <td>${new Date(d.last_seen).toLocaleTimeString()}</td>
                     <td><span class="session-badge${d.is_active ? '' : ' stopped'}">${d.is_active ? 'Active' : 'Offline'}</span></td>
                 </tr>
@@ -837,11 +845,16 @@ function connectWebSocket() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     websocket = new WebSocket(`${protocol}//${window.location.host}/ws/live`);
     websocket.onmessage = (event) => {
-        const data = JSON.parse(event.data);
+        let data;
+        try { data = JSON.parse(event.data); } catch (e) { console.error('WS parse error:', e); return; }
         if (data.type === 'metrics_update' && data.session_id === currentSessionId) {
             data.metrics.forEach(m => {
                 if (!allMetricsByTarget[m.target]) allMetricsByTarget[m.target] = [];
                 allMetricsByTarget[m.target].push(m);
+                // Trim to prevent unbounded memory growth
+                if (allMetricsByTarget[m.target].length > 10000) {
+                    allMetricsByTarget[m.target] = allMetricsByTarget[m.target].slice(-5000);
+                }
             });
             applyTimeRange();
             updateDashboard();
@@ -856,6 +869,7 @@ function connectWebSocket() {
     websocket.onerror = () => { websocket.close(); };
     websocket.onclose = () => {
         document.querySelectorAll('#connectionDot, #connectionDotDesktop').forEach(d => d.classList.remove('connected'));
+        if (wsReconnectAttempts >= 20) return;  // Stop reconnecting after 20 attempts
         const delay = Math.min(5000 * Math.pow(2, wsReconnectAttempts), 60000);
         wsReconnectAttempts++;
         setTimeout(connectWebSocket, delay);
@@ -871,10 +885,10 @@ async function loadQualityScores() {
         const grid = document.getElementById('gradesGrid');
         grid.innerHTML = Object.entries(data.scores).map(([key, result]) => {
             const grade = result.grade || 'N/A';
-            return `<div class="grade-card" onclick="showScoreDetails('${key}')">
-                <div class="grade-label">${result.category || key}</div>
-                <div class="grade-badge grade-${grade}">${grade}</div>
-                <div class="grade-explanation">${result.explanation || ''}</div>
+            return `<div class="grade-card" onclick="showScoreDetails('${esc(key)}')">
+                <div class="grade-label">${esc(result.category) || esc(key)}</div>
+                <div class="grade-badge grade-${grade}">${esc(grade)}</div>
+                <div class="grade-explanation">${esc(result.explanation) || ''}</div>
             </div>`;
         }).join('');
     } catch (e) { console.error(e); }
@@ -891,8 +905,8 @@ async function showScoreDetails(category) {
             Object.entries(data.result.scores).forEach(([metric, grade]) => {
                 const explanation = data.result.explanations ? data.result.explanations[metric] : '';
                 html += `<div class="score-metric">
-                    <span class="score-metric-label">${metric}</span>
-                    <span class="score-metric-value" style="color:${gradeColor(grade)}">${grade || 'N/A'} ${explanation}</span>
+                    <span class="score-metric-label">${esc(metric)}</span>
+                    <span class="score-metric-value" style="color:${gradeColor(grade)}">${esc(grade) || 'N/A'} ${esc(explanation)}</span>
                 </div>`;
             });
             container.innerHTML = html;
@@ -916,9 +930,9 @@ async function loadIncidents() {
         if (data.incidents.length === 0) { list.innerHTML = '<p class="placeholder-text">No incidents detected</p>'; return; }
         const severityColors = { CRITICAL: '#f44336', WARNING: '#ff9800', INFO: '#2196f3' };
         list.innerHTML = data.incidents.map(inc => `<div class="incident-item">
-            <div><span style="color:${severityColors[inc.severity] || '#888'};font-weight:600">${inc.severity}</span> <strong>${inc.incident_type}</strong></div>
-            <div style="color:#888;font-size:13px">${inc.description}</div>
-            <div style="color:#555;font-size:11px">${inc.timestamp || ''}</div>
+            <div><span style="color:${severityColors[inc.severity] || '#888'};font-weight:600">${esc(inc.severity)}</span> <strong>${esc(inc.incident_type)}</strong></div>
+            <div style="color:#888;font-size:13px">${esc(inc.description)}</div>
+            <div style="color:#555;font-size:11px">${esc(inc.timestamp) || ''}</div>
         </div>`).join('');
     } catch (e) { console.error(e); }
 }
@@ -950,7 +964,7 @@ function renderStatsTable(statistics) {
     let html = '<table class="analytics-table"><thead><tr><th class="analytics-th">Metric</th><th class="analytics-th analytics-th-num">Mean</th><th class="analytics-th analytics-th-num">Median</th><th class="analytics-th analytics-th-num">Std</th><th class="analytics-th analytics-th-num">Min</th><th class="analytics-th analytics-th-num">Max</th><th class="analytics-th analytics-th-num">P95</th></tr></thead><tbody>';
     Object.entries(statistics).forEach(([type, stats]) => {
         if (!stats.mean) return;
-        html += `<tr class="analytics-tr"><td class="analytics-td">${type}</td><td class="analytics-td analytics-td-num">${stats.mean}</td><td class="analytics-td analytics-td-num">${stats.median}</td><td class="analytics-td analytics-td-num">${stats.std}</td><td class="analytics-td analytics-td-num">${stats.min}</td><td class="analytics-td analytics-td-num">${stats.max}</td><td class="analytics-td analytics-td-num">${stats.p95}</td></tr>`;
+        html += `<tr class="analytics-tr"><td class="analytics-td">${esc(type)}</td><td class="analytics-td analytics-td-num">${stats.mean}</td><td class="analytics-td analytics-td-num">${stats.median}</td><td class="analytics-td analytics-td-num">${stats.std}</td><td class="analytics-td analytics-td-num">${stats.min}</td><td class="analytics-td analytics-td-num">${stats.max}</td><td class="analytics-td analytics-td-num">${stats.p95}</td></tr>`;
     });
     container.innerHTML = html + '</tbody></table>';
 }
@@ -958,19 +972,19 @@ function renderStatsTable(statistics) {
 function renderPatterns(patterns) {
     const container = document.getElementById('patternsList');
     if (!patterns || patterns.length === 0) { container.innerHTML = '<p class="placeholder-text">No patterns detected</p>'; return; }
-    container.innerHTML = patterns.map(p => `<div class="finding-item pattern"><div class="finding-title">${p.type} in ${p.metric_type}</div><div class="finding-desc">${p.description}</div></div>`).join('');
+    container.innerHTML = patterns.map(p => `<div class="finding-item pattern"><div class="finding-title">${esc(p.type)} in ${esc(p.metric_type)}</div><div class="finding-desc">${esc(p.description)}</div></div>`).join('');
 }
 
 function renderAnomalies(anomalies) {
     const container = document.getElementById('anomaliesList');
     if (!anomalies || anomalies.length === 0) { container.innerHTML = '<p class="placeholder-text">No anomalies detected</p>'; return; }
-    container.innerHTML = anomalies.map(a => `<div class="finding-item anomaly"><div class="finding-title">${a.metric_type}: ${a.value} (z=${a.z_score})</div><div class="finding-desc">Expected range: ${a.expected_range} | ${a.timestamp}</div></div>`).join('');
+    container.innerHTML = anomalies.map(a => `<div class="finding-item anomaly"><div class="finding-title">${esc(a.metric_type)}: ${a.value} (z=${a.z_score})</div><div class="finding-desc">Expected range: ${esc(a.expected_range)} | ${esc(a.timestamp)}</div></div>`).join('');
 }
 
 function renderCorrelations(correlations) {
     const container = document.getElementById('correlationsList');
     if (!correlations || correlations.length === 0) { container.innerHTML = '<p class="placeholder-text">No significant correlations found</p>'; return; }
-    container.innerHTML = correlations.map(c => `<div class="finding-item correlation"><div class="finding-title">${c.metric_a} <-> ${c.metric_b} (${c.correlation})</div><div class="finding-desc">${c.description}</div></div>`).join('');
+    container.innerHTML = correlations.map(c => `<div class="finding-item correlation"><div class="finding-title">${esc(c.metric_a)} <-> ${esc(c.metric_b)} (${c.correlation})</div><div class="finding-desc">${esc(c.description)}</div></div>`).join('');
 }
 
 // ==================== History ====================
@@ -980,7 +994,7 @@ async function loadHistory() {
         const sessions = await resp.json();
         const container = document.getElementById('sessionsList');
         if (sessions.length === 0) { container.innerHTML = '<p class="placeholder-text">No sessions yet</p>'; return; }
-        container.innerHTML = sessions.map(s => `<div class="session-item" onclick="viewSession(${s.id})"><div><div class="session-item-name">${s.name}</div><div class="session-item-time">${s.started_at}${s.ended_at ? ' -> ' + s.ended_at : ''}</div></div><span class="session-item-status ${s.status}">${s.status}</span></div>`).join('');
+        container.innerHTML = sessions.map(s => `<div class="session-item" onclick="viewSession(${s.id})"><div><div class="session-item-name">${esc(s.name)}</div><div class="session-item-time">${esc(s.started_at)}${s.ended_at ? ' -> ' + esc(s.ended_at) : ''}</div></div><span class="session-item-status ${esc(s.status)}">${esc(s.status)}</span></div>`).join('');
     } catch (e) { console.error(e); }
 }
 

@@ -13,9 +13,9 @@ from collections import defaultdict
 class NetworkHealthModeler:
     """Produces health scores, trend analysis, and predictions."""
     
-    def compute_health_score(self, metrics: list) -> dict:
+    def compute_health_score(self, metrics: list, plan_speed: float = 100.0) -> dict:
         """Compute overall network health as 0-100 score.
-        
+
         Weighted components:
         - Latency (30%): Score based on avg ping vs thresholds
         - Stability (25%): Score based on jitter + loss
@@ -42,7 +42,7 @@ class NetworkHealthModeler:
         
         # Speed score: based on plan utilization
         avg_speed = sum(speeds) / len(speeds) if speeds else 0
-        plan_speed = 100  # TODO: get from config
+        plan_speed = plan_speed if plan_speed else 100.0
         speed_score = min(100, (avg_speed / plan_speed * 100)) if plan_speed > 0 else 50
         
         # Reliability score: % of samples with no loss and valid ping

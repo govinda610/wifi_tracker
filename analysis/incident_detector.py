@@ -63,6 +63,31 @@ def _all_targets_failed(metrics: List[Dict[str, Any]], consecutive: int = 3) -> 
     return True
 
 
+def _all_targets_had_total_loss(metrics: List[Dict[str, Any]], consecutive: int = 3) -> bool:
+    """Check if all targets had 100% packet loss for consecutive readings."""
+    by_target: Dict[str, list] = {}
+    for m in metrics:
+        if m.get("metric_type") == "packet_loss":
+            target = m.get("target", "unknown")
+            if target not in by_target:
+                by_target[target] = []
+            by_target[target].append(m)
+
+    if not by_target:
+        return False
+
+    for target_metrics in by_target.values():
+        if len(target_metrics) < consecutive:
+            return False
+        all_lost = all(
+            m.get("value") is not None and m["value"] >= 100.0
+            for m in target_metrics[-consecutive:]
+        )
+        if not all_lost:
+            return False
+    return True
+
+
 _DEFAULT_THRESHOLDS = {
     "packet_loss_percent": 2.0,
     "ping_ms": 150.0,
@@ -87,6 +112,14 @@ def build_incident_rules(
             "metric_type": "ping_rtt",
             "consecutive": True,
             "check": lambda metrics: _all_targets_failed(metrics, 3),
+        },
+        {
+            "type": "OUTAGE",
+            "severity": "CRITICAL",
+            "description": "Complete internet outage detected (100% packet loss)",
+            "metric_type": "packet_loss",
+            "consecutive": True,
+            "check": lambda metrics: _all_targets_had_total_loss(metrics, 3),
         },
         {
             "type": "PACKET_LOSS_SPIKE",
@@ -149,9 +182,6 @@ def build_incident_rules(
             "check": lambda metrics: _any_above_threshold(metrics, 30.0),
         },
     ]
-
-
-INCIDENT_RULES = build_incident_rules()
 
 
 def detect_incidents(

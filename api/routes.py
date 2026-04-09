@@ -288,8 +288,10 @@ def get_devices(active_only: bool = True):
     """Get all discovered devices."""
     conn = get_connection()
     try:
-        where = "WHERE is_active = 1" if active_only else ""
-        cursor = conn.execute(f"SELECT * FROM devices {where} ORDER BY last_seen DESC")
+        if active_only:
+            cursor = conn.execute("SELECT * FROM devices WHERE is_active = 1 ORDER BY last_seen DESC")
+        else:
+            cursor = conn.execute("SELECT * FROM devices ORDER BY last_seen DESC")
         devices = [dict(row) for row in cursor.fetchall()]
         return {"devices": devices}
     finally:
@@ -409,8 +411,9 @@ async def get_prediction(session_id: int):
 async def get_health_score(session_id: int):
     from analysis.modeler import NetworkHealthModeler
     metrics = get_session_metrics_as_dicts(session_id)
+    plan_mbps = app.state.config.get("plan", {}).get("download_mbps", 100.0)
     modeler = NetworkHealthModeler()
-    return modeler.compute_health_score(metrics)
+    return modeler.compute_health_score(metrics, plan_speed=plan_mbps)
 
 
 @app.get("/api/sessions/{session_id}/analytics/trend")
@@ -439,21 +442,25 @@ async def get_forensic_timeline(session_id: int):
 @app.post("/api/wifi-map/upload-floor-plan")
 async def upload_floor_plan(file: UploadFile = File(...)):
     """Upload a floor plan image."""
+    ALLOWED_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'}
+    base = os.path.basename(file.filename)
+    name, ext = os.path.splitext(base)
+    if ext.lower() not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"File type {ext} not allowed. Use: {', '.join(sorted(ALLOWED_EXTENSIONS))}")
+
     upload_dir = os.path.join("data", "floor_plans")
     os.makedirs(upload_dir, exist_ok=True)
 
     from datetime import datetime as dt
-    base = os.path.basename(file.filename)
-    name, ext = os.path.splitext(base)
     timestamp = dt.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"{name}_{timestamp}{ext}"
+    filename = f"floorplan_{timestamp}{ext}"
     file_path = os.path.join(upload_dir, filename)
     with open(file_path, "wb") as f:
         content = await file.read()
         f.write(content)
 
     wifi_mapper.set_floor_plan(file_path)
-    return {"status": "ok", "path": file_path}
+    return {"status": "ok", "filename": filename}
 
 @app.post("/api/wifi-map/sample")
 async def take_sample(x: float, y: float):

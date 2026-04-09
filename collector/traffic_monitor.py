@@ -91,7 +91,7 @@ class TrafficMonitor:
         return await asyncio.to_thread(do_get)
 
 
-async def collect_and_store_traffic(conn, session_id: str, monitor: TrafficMonitor):
+async def collect_and_store_traffic(conn, session_id: int, monitor: TrafficMonitor):
     """Sample traffic and store in database."""
     from storage.models import store_traffic_sample
     

@@ -147,18 +147,24 @@ def enable_wal_mode(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+_schema_initialized = False
+
+
 def get_connection() -> sqlite3.Connection:
     """Get a database connection with WAL mode enabled.
 
     Returns:
         SQLite connection object
     """
+    global _schema_initialized
     db_path = get_db_path()
     conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row  # Enable column access by name
     conn.execute("PRAGMA busy_timeout = 5000")  # Retry for up to 5s on SQLITE_BUSY
     enable_wal_mode(conn)
-    create_schema(conn)
+    if not _schema_initialized:
+        create_schema(conn)
+        _schema_initialized = True
     return conn
 
 

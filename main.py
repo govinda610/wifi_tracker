@@ -1,11 +1,18 @@
 """WiFi Doctor - Network monitoring application entry point."""
 
 import asyncio
+import logging
 import yaml
 import webbrowser
 import os
 from datetime import datetime
 from pathlib import Path
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+    datefmt="%H:%M:%S",
+)
 
 from storage.models import get_connection, create_session, get_session, list_sessions, stop_session
 from collector.scheduler import PingScheduler
@@ -407,7 +414,6 @@ async def main():
     print(f"Started session: {session_name} (ID: {session_id})")
 
     # Store config and session in app state for API access
-    app.state.db_conn = conn
     app.state.session_id = session_id
     app.state.config = config
 
