@@ -40,33 +40,20 @@ WiFi Doctor runs on your machine (Mac, Windows, or Linux) and continuously monit
 
 ## Screenshots
 
-<table>
-  <tr>
-    <td><strong>Metrics Dashboard</strong></td>
-  </tr>
-  <tr>
-    <td>
-      <img src="docs/screenshot1.png" alt="WiFi Doctor Dashboard" width="100%">
-    </td>
-  </tr>
-  <tr>
-    <td>
-      <img src="docs/screenshot2.png" alt="WiFi Doctor Dashboard" width="100%">
-    </td>
-  </tr>
-  <tr>
-    <td>
-      <img src="docs/screenshot3.png" alt="WiFi Doctor Dashboard" width="100%">
-    </td>
-  </tr>
-</table>
+<div align="center">
+<img src="docs/screenshot1.png" alt="WiFi Doctor Dashboard" width="100%">
+
+<p><em>Metrics Dashboard — real-time monitoring of ping, speed, packet loss, DNS, and WiFi signal</em></p>
+</div>
 
 <details>
-<summary>View full-size screenshots</summary>
+<summary>More screenshots</summary>
 
-![Dashboard Screenshot 1](docs/screenshot1.png)
-![Dashboard Screenshot 2](docs/screenshot2.png)
-![Dashboard Screenshot 3](docs/screenshot3.png)
+<div align="center">
+<img src="docs/screenshot2.png" alt="WiFi Doctor Dashboard" width="100%">
+<br><br>
+<img src="docs/screenshot3.png" alt="WiFi Doctor Dashboard" width="100%">
+</div>
 
 </details>
 
