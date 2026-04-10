@@ -105,3 +105,4 @@ async def collect_and_store_traffic(conn, session_id: int, monitor: TrafficMonit
     sample["interface"] = "all"  # Aggregate
     
     store_traffic_sample(conn, session_id, sample)
+    conn.commit()

@@ -130,13 +130,6 @@ async def _get_active_session_id():
         return session_id
 
 
-async def _staggered_task(coro, delay_seconds: float = 0):
-    """Run a coroutine after a short delay to avoid thread pool saturation."""
-    if delay_seconds > 0:
-        await asyncio.sleep(delay_seconds)
-    await coro
-
-
 async def scheduled_ping_with_broadcast(
     targets: list,
 ) -> None:
@@ -444,11 +437,9 @@ async def main():
         scheduler.schedule_job(
             "dns_collection", dns_interval,
             scheduled_dns_collection, dns_servers,
+            start_delay=5,
         )
         print(f"Scheduled DNS monitoring every {dns_interval}s")
-        # Run initial DNS test (staggered)
-        asyncio.create_task(_staggered_task(scheduled_dns_collection(dns_servers), 5))
-        print("Triggered initial DNS test (staggered)")
 
     # LibreSpeed download test
     librespeed_url = os.environ.get("LIBRESPEED_SERVER_URL", targets.get("librespeed_server_url", ""))
@@ -459,10 +450,9 @@ async def main():
         scheduler.schedule_job(
             "librespeed_speed_test", librespeed_interval,
             scheduled_librespeed_combined, librespeed_url, plan_mbps, plan_ul_mbps,
+            start_delay=2,
         )
         print(f"Scheduled LibreSpeed speed test (dl+ul) every {librespeed_interval}s")
-        asyncio.create_task(_staggered_task(scheduled_librespeed_combined(librespeed_url, plan_mbps, plan_ul_mbps), 2))
-        print("Triggered initial LibreSpeed speed test (staggered)")
     else:
         print("Warning: No librespeed_server_url configured, skipping LibreSpeed tests")
 
@@ -471,11 +461,9 @@ async def main():
     scheduler.schedule_job(
         "ookla_speed_test", ookla_interval,
         scheduled_ookla, plan_mbps, plan_ul_mbps,
+        start_delay=30,
     )
     print(f"Scheduled Ookla speed test every {ookla_interval}s")
-    # Run first Ookla test after LibreSpeed tests finish (staggered)
-    asyncio.create_task(_staggered_task(scheduled_ookla(plan_mbps, plan_ul_mbps), 30))
-    print("Triggered initial Ookla speed test (staggered)")
 
     # Bufferbloat (every 30 min by default)
     if librespeed_url:
@@ -483,10 +471,9 @@ async def main():
         scheduler.schedule_job(
             "bufferbloat", bloat_interval,
             scheduled_bufferbloat, librespeed_url,
+            start_delay=60,
         )
         print(f"Scheduled bufferbloat test every {bloat_interval}s")
-        # Run initial bufferbloat test (staggered)
-        asyncio.create_task(_staggered_task(scheduled_bufferbloat(librespeed_url), 60))
     else:
         print("Warning: No librespeed_server_url configured, skipping bufferbloat tests")
 
@@ -513,10 +500,9 @@ async def main():
         "device_scan",
         device_scan_interval,
         scheduled_device_scan,
+        start_delay=5,
     )
-    # Run once at startup so dashboard isn't empty initially (staggered)
-    asyncio.create_task(_staggered_task(scheduled_device_scan(), 5))
-    print(f"Scheduled device scan every {device_scan_interval}s and triggered initial scan (staggered)")
+    print(f"Scheduled device scan every {device_scan_interval}s")
 
     # Traffic sample (every 30 seconds)
     from collector.traffic_monitor import TrafficMonitor

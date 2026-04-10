@@ -38,7 +38,37 @@ WiFi Doctor runs on your machine (Mac, Windows, or Linux) and continuously monit
 - Shareable proof of connection problems
 - Timestamped evidence of exactly when things went wrong
 
-<!-- TODO: Add screenshots here -->
+## Screenshots
+
+<table>
+  <tr>
+    <td><strong>Metrics Dashboard</strong></td>
+  </tr>
+  <tr>
+    <td>
+      <img src="docs/screenshot1.png" alt="WiFi Doctor Dashboard" width="100%">
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <img src="docs/screenshot2.png" alt="WiFi Doctor Dashboard" width="100%">
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <img src="docs/screenshot3.png" alt="WiFi Doctor Dashboard" width="100%">
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>View full-size screenshots</summary>
+
+![Dashboard Screenshot 1](docs/screenshot1.png)
+![Dashboard Screenshot 2](docs/screenshot2.png)
+![Dashboard Screenshot 3](docs/screenshot3.png)
+
+</details>
 
 ## Dashboard
 

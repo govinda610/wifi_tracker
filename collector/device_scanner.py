@@ -672,6 +672,8 @@ async def collect_and_store_devices(conn, session_id: int):
     
     for device in devices:
         store_device(conn, device)
+    if devices:
+        conn.commit()
     
     logger.info(f"Device scan found {len(devices)} devices")
     return devices

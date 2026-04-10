@@ -193,6 +193,7 @@ def detect_incidents(
 ) -> List[Dict[str, Any]]:
     rules = build_incident_rules(thresholds, plan_mbps)
     detected = []
+    seen = set()  # Deduplicate by (type, severity, metric_type)
 
     for rule in rules:
         rule_metric_type = rule.get("metric_type")
@@ -211,6 +212,11 @@ def detect_incidents(
                         break
                 if target is None:
                     target = relevant_metrics[0].get("target") if relevant_metrics else None
+
+            dedup_key = (rule["type"], rule["severity"], rule_metric_type)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
 
             incident = {
                 "type": rule["type"],

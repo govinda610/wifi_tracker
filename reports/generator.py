@@ -6,6 +6,7 @@ import os
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 
+from html import escape as html_escape
 from jinja2 import Template
 
 from storage.models import get_session_metrics, get_session
@@ -52,12 +53,17 @@ def _generate_metric_chart(
 
     colors = ["#4fc3f7", "#81c784", "#ffb74d", "#e57373", "#ba68c8"]
     for i, (target, target_metrics) in enumerate(by_target.items()):
-        times = [m["timestamp"][-8:] for m in target_metrics]
+        # Parse ISO timestamps to HH:MM:SS for readable labels
+        time_labels = []
+        for m in target_metrics:
+            try:
+                dt = datetime.fromisoformat(m["timestamp"])
+                time_labels.append(dt.strftime("%H:%M:%S"))
+            except (ValueError, TypeError):
+                time_labels.append(str(m["timestamp"])[-8:])
         values = [m["value"] for m in target_metrics]
-        # Shorten time labels
-        short_times = [t[-8:] if len(t) > 8 else t for t in times]
-        ax.plot(short_times, values, label=target, color=colors[i % len(colors)], linewidth=1.5, marker="", markersize=3)
-        ax.fill_between(range(len(values)), values, alpha=0.1, color=colors[i % len(colors)])
+        ax.plot(time_labels, values, label=target, color=colors[i % len(colors)], linewidth=1.5, marker="", markersize=3)
+        ax.fill_between(time_labels, values, alpha=0.1, color=colors[i % len(colors)])
 
     ax.set_title(title, color="white", fontsize=12, pad=10)
     ax.set_ylabel(ylabel, color="white", fontsize=10)
@@ -70,10 +76,11 @@ def _generate_metric_chart(
     ax.spines["right"].set_visible(False)
 
     # Only show every Nth label to avoid crowding
-    if len(short_times) > 10:
-        step = len(short_times) // 10
-        ax.set_xticks(range(0, len(short_times), step))
-        ax.set_xticklabels([short_times[i] for i in range(0, len(short_times), step)])
+    if len(time_labels) > 10:
+        step = len(time_labels) // 10
+        ticks = list(range(0, len(time_labels), step))
+        ax.set_xticks(ticks)
+        ax.set_xticklabels([time_labels[i] for i in ticks])
 
     plt.tight_layout()
 
@@ -91,19 +98,24 @@ def _generate_grade_badge(grade: str) -> str:
         "D": "#ff9800", "F": "#f44336", "N/A": "#9e9e9e",
     }
     color = colors.get(grade, "#9e9e9e")
-    return f'<span style="background:{color};color:#fff;padding:4px 12px;border-radius:4px;font-weight:bold;font-size:18px;">{grade}</span>'
+    safe_grade = html_escape(grade)
+    return f'<span style="background:{color};color:#fff;padding:4px 12px;border-radius:4px;font-weight:bold;font-size:18px;">{safe_grade}</span>'
 
 
 def _generate_incident_row(incident: Dict[str, Any]) -> str:
     """Generate an HTML row for an incident."""
     severity_colors = {"CRITICAL": "#f44336", "WARNING": "#ff9800", "INFO": "#2196f3"}
     color = severity_colors.get(incident.get("severity", ""), "#9e9e9e")
+    severity = html_escape(incident.get("severity", ""))
+    inc_type = html_escape(incident.get("type", ""))
+    description = html_escape(incident.get("description", ""))
+    timestamp = html_escape(incident.get("timestamp", "N/A"))
     return (
         f'<tr>'
-        f'<td><span style="color:{color};font-weight:bold;">{incident["severity"]}</span></td>'
-        f'<td>{incident["type"]}</td>'
-        f'<td>{incident["description"]}</td>'
-        f'<td>{incident.get("timestamp", "N/A")}</td>'
+        f'<td><span style="color:{color};font-weight:bold;">{severity}</span></td>'
+        f'<td>{inc_type}</td>'
+        f'<td>{description}</td>'
+        f'<td>{timestamp}</td>'
         f'</tr>'
     )
 
@@ -255,12 +267,13 @@ REPORT_TEMPLATE = """<!DOCTYPE html>
 </html>"""
 
 
-def generate_report(conn, session_id: int) -> str:
+def generate_report(conn, session_id: int, plan_mbps: float = 100.0) -> str:
     """Generate a self-contained HTML report for a session.
 
     Args:
         conn: Database connection
         session_id: Session ID to report on
+        plan_mbps: Plan download speed for incident detection
 
     Returns:
         Complete HTML string for the report
@@ -282,7 +295,7 @@ def generate_report(conn, session_id: int) -> str:
         }
 
     # Detect incidents
-    raw_incidents = detect_incidents(metrics)
+    raw_incidents = detect_incidents(metrics, plan_mbps=plan_mbps)
     incidents = []
     for inc in raw_incidents:
         inc_copy = dict(inc)

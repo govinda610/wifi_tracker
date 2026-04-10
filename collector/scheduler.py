@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -34,21 +35,30 @@ class PingScheduler:
         interval_seconds: int,
         func: Callable,
         *args: Any,
+        start_delay: float = 0,
         **kwargs: Any,
     ) -> None:
-        """Schedule a periodic job."""
+        """Schedule a periodic job.
+
+        Args:
+            start_delay: Seconds to wait before first run. Prevents all jobs
+                         firing simultaneously on startup.
+        """
         async def wrapped():
             try:
                 await func(*args, **kwargs)
             except Exception:
                 logger.exception("Scheduled job '%s' failed", job_id)
 
-        self.scheduler.add_job(
-            wrapped,
-            trigger=IntervalTrigger(seconds=interval_seconds),
-            id=job_id,
-            replace_existing=True,
-        )
+        job_kwargs = {
+            "trigger": IntervalTrigger(seconds=interval_seconds),
+            "id": job_id,
+            "replace_existing": True,
+        }
+        if start_delay > 0:
+            job_kwargs["next_run_time"] = datetime.now(timezone.utc) + timedelta(seconds=start_delay)
+
+        self.scheduler.add_job(wrapped, **job_kwargs)
 
     def remove_job(self, job_id: str) -> None:
         """Remove a scheduled job by ID."""

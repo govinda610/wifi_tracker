@@ -316,7 +316,8 @@ def get_session_report(session_id: int):
     from reports.generator import generate_report
     conn = get_connection()
     try:
-        html = generate_report(conn, session_id)
+        plan_mbps = app.state.config.get("plan", {}).get("download_mbps", 100.0)
+        html = generate_report(conn, session_id, plan_mbps=plan_mbps)
         return HTMLResponse(content=html)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))

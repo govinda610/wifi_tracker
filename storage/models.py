@@ -399,7 +399,7 @@ def get_incidents(conn: sqlite3.Connection, session_id: int, limit: int = 100) -
 
 
 def store_device(conn: sqlite3.Connection, device: dict):
-    """Insert or update a discovered device."""
+    """Insert or update a discovered device. Caller must commit."""
     conn.execute("""
         INSERT INTO devices (mac_address, ip_address, hostname, vendor, first_seen, last_seen, is_active)
         VALUES (?, ?, ?, ?, ?, ?, 1)
@@ -416,11 +416,10 @@ def store_device(conn: sqlite3.Connection, device: dict):
         device.get('first_seen', datetime.now(timezone.utc).isoformat()),
         device.get('last_seen', datetime.now(timezone.utc).isoformat()),
     ))
-    conn.commit()
 
 
 def store_traffic_sample(conn: sqlite3.Connection, session_id: int, sample: dict):
-    """Store a traffic bandwidth sample."""
+    """Store a traffic bandwidth sample. Caller must commit."""
     conn.execute("""
         INSERT INTO traffic_samples (session_id, timestamp, interface,
                                      bytes_sent, bytes_recv, packets_sent, packets_recv,
@@ -438,4 +437,3 @@ def store_traffic_sample(conn: sqlite3.Connection, session_id: int, sample: dict
         sample.get('bandwidth_down_mbps'),
         json.dumps(sample.get('top_connections', [])),
     ))
-    conn.commit()

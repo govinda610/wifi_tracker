@@ -29,6 +29,12 @@ def compute_statistics(values: List[float]) -> Dict[str, Any]:
     sorted_vals = sorted(values)
     n = len(sorted_vals)
 
+    # Use nearest-rank method for percentiles
+    def _percentile(data, pct):
+        """Nearest-rank percentile: index = ceil(pct/100 * n) - 1."""
+        k = max(0, min(len(data) - 1, int(len(data) * pct / 100 + 0.5) - 1))
+        return data[k]
+
     return {
         "count": n,
         "mean": round(statistics.mean(values), 2),
@@ -36,8 +42,8 @@ def compute_statistics(values: List[float]) -> Dict[str, Any]:
         "std": round(statistics.stdev(values), 2) if n > 1 else 0.0,
         "min": round(min(values), 2),
         "max": round(max(values), 2),
-        "p95": round(sorted_vals[int(n * 0.95)], 2) if n >= 2 else round(sorted_vals[0], 2),
-        "p99": round(sorted_vals[min(int(n * 0.99), n - 1)], 2),
+        "p95": round(_percentile(sorted_vals, 95), 2) if n >= 2 else round(sorted_vals[0], 2),
+        "p99": round(_percentile(sorted_vals, 99), 2) if n >= 2 else round(sorted_vals[0], 2),
     }
 
 
@@ -358,11 +364,19 @@ def compare_sessions(
 
         if a_mean is not None and b_mean is not None:
             change_pct = ((b_mean - a_mean) / a_mean * 100) if a_mean != 0 else 0
+            # For speed metrics, higher is better so positive change = "better"
+            higher_is_better = "speed" in mt or "utilization" in mt
+            if change_pct > 0:
+                direction = "better" if higher_is_better else "worse"
+            elif change_pct < 0:
+                direction = "worse" if higher_is_better else "better"
+            else:
+                direction = "same"
             comparisons[mt] = {
                 "session_a_mean": a_mean,
                 "session_b_mean": b_mean,
                 "change_pct": round(change_pct, 1),
-                "direction": "worse" if change_pct > 0 else "better" if change_pct < 0 else "same",
+                "direction": direction,
             }
         elif a_mean is not None:
             comparisons[mt] = {"session_a_mean": a_mean, "session_b_mean": None, "change_pct": None, "direction": "no_data_b"}
